@@ -5,7 +5,7 @@ A powerful, flexible, and easy-to-use image manipulation library for PHP with su
 ## Features
 
 - 🖼️ Dual Driver Support - Choose between GD or Imagick based on your needs
-- 🎞️ Animation Support - Full animated GIF support
+- 🎞️ Animation Support - Full animated GIF and animated WebP support on both GD and Imagick drivers
 - 🎯 High Quality - Excellent quality preservation with optimized algorithms
 - 📐 Multiple Operations - Resize, crop, rotate, flip, filters, and more
 - 💧 Transparency Support - Full alpha channel support for PNG and GIF
@@ -22,11 +22,8 @@ composer require cleup/pixie
 - PHP 8.1 or higher
 - GD extension (for GD driver)
 - Imagick extension (for Imagick driver - recommended for advanced features)
-- Gifsicle for better optimization of GIF images
 
-## Recommendation
-
-If you plan to work with GIF images and want to optimize them or add animation support, it is recommended that you install Gifsicle. This tool can help you work with GIFs more efficiently and add animations where they are not currently supported, such as in conjunction with the GD library.
+Gifsicle is **optional**: animated GIFs are processed natively on both drivers. If Gifsicle is installed and enabled with `useGifsicle()`, it is used as an additional optimization pass for GIF output.
 
 ```bash
 #  Ubuntu
@@ -56,7 +53,7 @@ $image
     ->setGifsicleLossy(80);
 
 // Allow upscaling - we do not recommend enabling it without need.
-$image->upcale(true); // Default = false
+$image->upscale(true); // Default = false
 
 // Resize and save
 $image->resize(800, 600)
@@ -90,18 +87,20 @@ $image->load('input.png')
 - ✅ Built-in PHP extension
 - ✅ Good performance for basic operations
 - ✅ Lower memory usage
-- ❌ Does not support animated GIFs without Gifsicle
+- ✅ Native animated GIF support (no external tools required)
+- ✅ Animated WebP support via the built-in pure PHP container (no external tools required)
 - ❌ Lower quality for some operations
 
 ##### Imagick Driver (Recommended)
 
 - ✅ Excellent quality output
 - ✅ Full animated GIF support
+- ✅ Animated WebP support
 - ✅ Advanced image processing features
 - ❌ Requires separate extension
 - ❌ Higher memory usage
 
-For most production applications, especially those that require support for animated GIF files or high-quality data output, we recommend using the Imagick driver in combination with the Gifsicle utility for optimal results.
+For most production applications, especially those that require animated WebP or high-quality data output, we recommend using the Imagick driver. If Gifsicle is installed, enabling it with `useGifsicle()` adds an extra GIF optimization pass on top of the built-in processing on both drivers.
 
 ## Basic Usage
 
@@ -144,6 +143,25 @@ $image->output('jpeg', 90);
 // Get as binary string
 $binaryData = $image->toString('png', 100);
 ```
+
+### Quality Across Formats
+
+The `quality` value (0-100) means the same thing for every format:
+
+| Format | Meaning |
+|---|---|
+| JPEG / WEBP | Encoder quality, passed directly (80 ≈ visually good) |
+| PNG | Lossless — quality only changes compression effort, pixels are never altered |
+| GIF | Palette budget on a quadratic scale: 100 → 256 colors, 80 → ~164, 50 → ~64, 25 → ~16 |
+
+For animated GIFs, frames are additionally diff-encoded (unchanged pixels
+become transparent, frames are cropped to the changed region), which keeps
+output size close to `gifsicle -O2` without any external tools. Passing
+`null` quality for an unmodified GIF stores the original bytes as-is.
+
+GIF quality only limits the palette, so files that already use fewer colors
+than the requested budget may not shrink. Gifsicle's `--lossy` mode changes
+pixel data itself, so its output size keeps changing even for low-color GIFs.
 
 ## Image Operations
 
@@ -222,7 +240,7 @@ $width = $image->getWidth();
 $height = $image->getHeight();
 $ratio = $image->getAspectRatio();
 $extension = $image->getExtension();
-$isAnimated = $image->isAnimated(); // Imagick only
+$isAnimated = $image->isAnimated();
 
 // Get driver instance
 $driver = $image->getDriver();
@@ -254,6 +272,7 @@ try {
 - `createFromString(string $data, string $driver = 'auto'): Image`
 - `getInfo(string $path): array`
 - `isSupportedFormat(string $path): bool`
+- `getMimeType(string $path): string`
 - `getAvailableDrivers(): array`
 - `isDriverAvailable(string $driver): bool`
 - `getRecommendedDriver(): string`
@@ -283,11 +302,11 @@ try {
 - `resize(int $width, ?int $height = null, bool $preserveAspectRatio = true): self`
 - `resizeToWidth(int $width): self`
 - `resizeToHeight(int $height): self`
-- `resizeToFit(int $maxWidth, int $maxHeight): self`
-- `resizeToFill(int $width, int $height): self`
-- `scale(float $ratio): self`
+- `resizeToFit(int $maxWidth, int $maxHeight, bool $upscale = false): self`
+- `resizeToFill(int $width, int $height, bool $upscale = false): self`
+- `scale(float $ratio, bool $upscale = false): self`
 - `crop(int $x, int $y, int $width, int $height): self`
-- `fit(int $width, int $height): self`
+- `fit(int $width, int $height, bool $upscale = false): self`
 - `rotate(float $angle, string $backgroundColor = 'transparent'): self`
 - `flip(string $mode = 'horizontal'): self`
 - `flipHorizontal(): self`

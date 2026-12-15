@@ -9,24 +9,24 @@ use Cleup\Pixie\Optimizers\Gifsicle;
 abstract class Driver implements DriverInterface
 {
     /**
-     * @var int Image width in pixels
+     * @var int|null Image width in pixels
      */
-    private $width;
+    private ?int $width = null;
 
     /**
-     * @var int Image height in pixels
+     * @var int|null Image height in pixels
      */
-    private $height;
+    private ?int $height = null;
 
     /**
-     * @var string MIME type of the image (e.g., 'image/jpeg', 'image/png')
+     * @var string|null MIME type of the image (e.g., 'image/jpeg', 'image/png')
      */
-    private $mimeType;
+    private ?string $mimeType = null;
 
     /**
      * @var bool Whether the image is animated
      */
-    private $isAnimated = false;
+    private bool $isAnimated = false;
 
     /**
      * @var bool Allow upscaling of images when resizing
@@ -53,9 +53,14 @@ abstract class Driver implements DriverInterface
      */
     private string $path = '';
 
+    /**
+     * Constructor
+     *
+     * Detects gifsicle availability once so the capability is known
+     * before any save operation.
+     */
     public function __construct()
     {
-        // Initialize gifsicle if available
         if ($this->checkGifsicleAvailability()) {
             try {
                 $this->gifsicle = new Gifsicle();
@@ -68,7 +73,7 @@ abstract class Driver implements DriverInterface
     /**
      * {@inheritdoc}
      */
-    public function upscale(bool $enabled = true): self
+    public function upscale(bool $enabled = false): self
     {
         $this->upscale = $enabled;
         return $this;
@@ -96,8 +101,9 @@ abstract class Driver implements DriverInterface
      */
     public function setGifsicleLossy(int $value): self
     {
-        if ($value > 0)
-            $this->gifsicle->setLossy($value);
+        if ($this->gifsicle !== null) {
+            $this->gifsicle->setLossy(max(0, $value));
+        }
 
         return $this;
     }
@@ -107,7 +113,7 @@ abstract class Driver implements DriverInterface
      */
     public function getGifsicleLossy(): int
     {
-        return $this->gifsicle->getLossy();
+        return $this->gifsicle?->getLossy() ?? 0;
     }
 
     /**
@@ -148,13 +154,17 @@ abstract class Driver implements DriverInterface
     }
 
     /**
-     * Check if gifsicle is available
+     * Check if gifsicle is available without throwing
      *
      * @return bool
      */
     protected function checkGifsicleAvailability(): bool
     {
-        return (new Gifsicle())->isInstalled();
+        try {
+            return (new Gifsicle())->isInstalled();
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /**
@@ -205,9 +215,9 @@ abstract class Driver implements DriverInterface
             mkdir($dir, 0755, true);
         }
 
-        $useGifsicle = $this->isGifsicle || (
-            $this->gifsicle !== null && $this->gifsicle->isInstalled()
-        );
+        $useGifsicle = $this->isGifsicle &&
+            $this->gifsicle !== null &&
+            $this->gifsicle->isInstalled();
 
         if (!$useGifsicle) {
             return $this->saveGifDirect($path, $quality);
@@ -347,7 +357,7 @@ abstract class Driver implements DriverInterface
     /**
      * Set image path
      * 
-     * @param string $mimeType Path
+     * @param string $path Image file path
      * @return self
      */
     protected function setPath(string $path): self
@@ -368,7 +378,7 @@ abstract class Driver implements DriverInterface
     /**
      * Set prepared image extension
      * 
-     * @param string $mimeType Path
+     * @param string $extension Image extension
      * @return self
      */
     protected function setExtension(string $extension): self
@@ -388,7 +398,7 @@ abstract class Driver implements DriverInterface
      * @param int $objectHeight Object height
      * @param int $offsetX Horizontal offset
      * @param int $offsetY Vertical offset
-     * @return array
+     * @return array{0: int, 1: int} X and Y coordinates
      */
     protected function calculatePosition(
         string $position,
@@ -399,33 +409,27 @@ abstract class Driver implements DriverInterface
         int $offsetX = 0,
         int $offsetY = 0
     ): array {
+        $centerX = (int) round(($canvasWidth - $objectWidth) / 2);
+        $centerY = (int) round(($canvasHeight - $objectHeight) / 2);
+
         switch ($position) {
             case 'top-left':
                 return [$offsetX, $offsetY];
             case 'top':
-                return [
-                    ($canvasWidth - $objectWidth) / 2,
-                    $offsetY
-                ];
+                return [$centerX, $offsetY];
             case 'top-right':
                 return [
                     $canvasWidth - $objectWidth - $offsetX,
                     $offsetY
                 ];
             case 'left':
-                return [
-                    $offsetX,
-                    ($canvasHeight - $objectHeight) / 2
-                ];
+                return [$offsetX, $centerY];
             case 'center':
-                return [
-                    ($canvasWidth - $objectWidth) / 2,
-                    ($canvasHeight - $objectHeight) / 2
-                ];
+                return [$centerX, $centerY];
             case 'right':
                 return [
                     $canvasWidth - $objectWidth - $offsetX,
-                    ($canvasHeight - $objectHeight) / 2
+                    $centerY
                 ];
             case 'bottom-left':
                 return [
@@ -434,7 +438,7 @@ abstract class Driver implements DriverInterface
                 ];
             case 'bottom':
                 return [
-                    ($canvasWidth - $objectWidth) / 2,
+                    $centerX,
                     $canvasHeight - $objectHeight - $offsetY
                 ];
             case 'bottom-right':
@@ -556,6 +560,39 @@ abstract class Driver implements DriverInterface
     }
 
     /**
+     * Resolve output format from explicit format, output path extension
+     * and the loaded image extension.
+     *
+     * Unknown path extensions (for example ".tmp") must not override the
+     * source format, otherwise atomic-write temp files fail to save.
+     *
+     * @param string|null $format Explicit output format
+     * @param string $path Output file path
+     * @param string $fallback Loaded image extension
+     * @return string Lowercase image format
+     */
+    protected function resolveOutputFormat(
+        ?string $format,
+        string $path,
+        string $fallback
+    ): string {
+        if ($format !== null && trim($format) !== '') {
+            return strtolower(ltrim(trim($format), '.'));
+        }
+
+        $extension = strtolower(
+            ltrim((string) pathinfo($path, PATHINFO_EXTENSION), '.')
+        );
+        $supported = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'];
+
+        if (in_array($extension, $supported, true)) {
+            return $extension;
+        }
+
+        return strtolower($fallback);
+    }
+
+    /**
      * Normalize quality value with optimized defaults
      *
      * @param int|null $quality Quality value
@@ -610,7 +647,12 @@ abstract class Driver implements DriverInterface
         ?int $quality = 95,
         int $max = 256
     ): int {
-        return (int)($max * ($quality ?? 95)) / 100;
+        $quality = $quality ?? 95;
+        $quality = max(1, min(100, $quality));
+
+        $colors = (int) round($max * ($quality / 100) ** 2);
+
+        return max(2, min($max, $colors));
     }
 
     /**
@@ -643,14 +685,49 @@ abstract class Driver implements DriverInterface
      */
     protected function getTempFile(string $path, bool $deleteAfter = true): string
     {
-        $data = file_get_contents($path);
+        $data = is_file($path) ? file_get_contents($path) : '';
 
         if ($deleteAfter) {
             @unlink($path);
         }
 
-        ob_end_clean();
+        return $data === false ? '' : $data;
+    }
 
-        return $data;
+    /**
+     * Check whether WEBP binary data is animated
+     *
+     * @param string $bytes WEBP binary data
+     * @return bool
+     */
+    protected function isAnimatedWebp(string $bytes): bool
+    {
+        $length = strlen($bytes);
+
+        if (
+            $length < 20 ||
+            substr($bytes, 0, 4) !== 'RIFF' ||
+            substr($bytes, 8, 4) !== 'WEBP'
+        ) {
+            return false;
+        }
+
+        $offset = 12;
+
+        while ($offset + 8 <= $length) {
+            $chunkType = substr($bytes, $offset, 4);
+            $chunkSize = unpack(
+                'V',
+                substr($bytes, $offset + 4, 4)
+            )[1];
+
+            if ($chunkType === 'ANIM') {
+                return true;
+            }
+
+            $offset += 8 + $chunkSize + ($chunkSize & 1);
+        }
+
+        return false;
     }
 }

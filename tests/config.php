@@ -10,5 +10,6 @@ define('TEST_IMAGE_GIF', 'test-image.gif');
 define('TEST_IMAGE_WEBP', 'test-image.webp');
 define('TEST_IMAGE_BMP', 'test-image.bmp');
 define('TEST_IMAGE_GIF_ANIMATED', 'test-animated.gif');
+define('TEST_IMAGE_WEBP_ANIMATED', 'test-animated-webp.webp');
 define('CLEANUP_OUTPUT', true);
 define('TEST_SAVE_RESULTS', true);

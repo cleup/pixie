@@ -36,13 +36,22 @@ class ImageManager
 
     /**
      * Get image information
-     * 
+     *
      * @param string $path Image file path
      * @return array Image information
+     * @throws \RuntimeException When the file is missing or not a valid image
      */
     public static function getInfo(string $path): array
     {
+        if (!file_exists($path)) {
+            throw new \RuntimeException("File not found: {$path}");
+        }
+
         $info = getimagesize($path);
+
+        if ($info === false) {
+            throw new \RuntimeException("Invalid image file: {$path}");
+        }
 
         return [
             'width' => $info[0],
@@ -87,6 +96,7 @@ class ImageManager
      * 
      * @param string $path File path
      * @return string MIME type
+     * @throws \RuntimeException When the file does not exist
      */
     public static function getMimeType(string $path): string
     {

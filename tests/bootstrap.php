@@ -25,6 +25,7 @@ $requiredImages = [
     'TEST_IMAGE_PNG',
     'TEST_IMAGE_GIF',
     'TEST_IMAGE_GIF_ANIMATED',
+    'TEST_IMAGE_WEBP_ANIMATED',
 ];
 
 foreach ($requiredImages as $imageVar) {
