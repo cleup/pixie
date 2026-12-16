@@ -5,8 +5,10 @@ A powerful, flexible, and easy-to-use image manipulation library for PHP with su
 ## Features
 
 - Dual Driver Support - Choose between GD or Imagick based on your needs
+- Unified API - Identical method signatures and behavior on both drivers: write your code once and switch drivers (or let auto-detection decide) without changing a single line of image-processing logic
 - Animation Support - Full animated GIF and animated WebP support on both GD and Imagick drivers
 - High Quality - Excellent quality preservation with optimized algorithms
+- Multiple Formats - JPEG, PNG, GIF, WebP and BMP on both drivers
 - Multiple Operations - Resize, crop, rotate, flip, filters, and more
 - Transparency Support - Full alpha channel support for PNG and GIF
 - Performance Optimized - Efficient memory usage and processing
@@ -102,6 +104,22 @@ $image->load('input.png')
 
 For most production applications, especially those that require animated WebP or high-quality data output, we recommend using the Imagick driver. If Gifsicle is installed, enabling it with `useGifsicle()` adds an extra GIF optimization pass on top of the built-in processing on both drivers.
 
+### Unified API
+
+Both drivers implement the same `DriverInterface`, and `Image` exposes one identical set of methods no matter which driver is active. Driver selection happens only at creation time (explicitly or via `'auto'` detection) — everything after that (resize, crop, filters, saving, animations) behaves the same:
+
+```php
+// The exact same code works with any driver
+$manager = 'gd' === getenv('IMAGE_DRIVER') ? 'gd' : 'imagick';
+
+$image = ImageManager::createFromPath('photo.bmp', $manager)
+    ->resize(800, 600)
+    ->sharpen(1)
+    ->save('photo.png', 90);
+```
+
+You can switch drivers per call, per environment or per server without touching the processing code. Where a capability differs (for example Gifsicle optimization), the library degrades gracefully instead of changing the API.
+
 ## Basic Usage
 
 ### Loading Images
@@ -137,6 +155,9 @@ $image->save('output.jpg');
 // Save with specific quality and format
 $image->save('output.webp', 85, 'webp');
 
+// BMP is lossless: quality is ignored
+$image->save('output.bmp');
+
 // Output directly to browser
 $image->output('jpeg', 90);
 
@@ -153,6 +174,7 @@ The `quality` value (0-100) means the same thing for every format:
 | JPEG / WEBP | Encoder quality, passed directly (80 ≈ visually good) |
 | PNG | Lossless — quality only changes compression effort, pixels are never altered |
 | GIF | Palette budget on a quadratic scale: 100 → 256 colors, 80 → ~164, 50 → ~64, 25 → ~16 |
+| BMP | Lossless — quality is ignored, pixels are never altered |
 
 For animated GIFs, frames are additionally diff-encoded (unchanged pixels
 become transparent, frames are cropped to the changed region), which keeps
@@ -292,18 +314,29 @@ try {
 - `getWidth(): int`
 - `getHeight(): int`
 - `getAspectRatio(): float`
-- `getType(): string`
+- `getExtension(): string`
 - `getMimeType(): string`
 - `isAnimated(): bool`
 - `getDriver(): DriverInterface`
 
+#### Configuration
+
+- `upscale(bool $enabled = false): self` — allow/disallow upscaling in resize operations
+- `isUpscale(): bool`
+- `useGifsicle(bool $enabled = true): self` — use Gifsicle as an extra optimization pass for GIF output (if installed)
+- `isAvailableGifsicle(): bool`
+- `setGifsiclePath(string $path): self`
+- `setGifsicleLossy(int $value): self`
+- `getGifsicleLossy(): int`
+
 #### Transformations
 
-- `resize(int $width, ?int $height = null, bool $preserveAspectRatio = true): self`
+- `resize(int $width, ?int $height = null, bool $preserveAspectRatio = true, bool $upscale = false): self`
 - `resizeToWidth(int $width): self`
 - `resizeToHeight(int $height): self`
 - `resizeToFit(int $maxWidth, int $maxHeight, bool $upscale = false): self`
 - `resizeToFill(int $width, int $height, bool $upscale = false): self`
+- `resizeCanvas(int $width, ?int $height = null, string $position = 'center'): self`
 - `scale(float $ratio, bool $upscale = false): self`
 - `crop(int $x, int $y, int $width, int $height): self`
 - `fit(int $width, int $height, bool $upscale = false): self`
@@ -325,6 +358,10 @@ try {
 - `pixelate(int $size): self`
 - `invert(): self`
 - `watermark($watermark, string $position = 'bottom-right', int $offsetX = 10, int $offsetY = 10): self`
+
+#### Cleanup
+
+- `stripExif(): self` — remove EXIF metadata from the image
 
 ## License
 
