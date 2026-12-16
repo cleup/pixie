@@ -7,6 +7,7 @@ use Cleup\Pixie\Interfaces\DriverInterface;
 use Cleup\Pixie\Drivers\GD\GDDriver;
 use Cleup\Pixie\Drivers\Imagick\ImagickDriver;
 use Cleup\Pixie\Exceptions\DriverException;
+use Cleup\Pixie\Exceptions\ImageException;
 use Cleup\Pixie\Exceptions\InvalidConfigException;
 
 class Image implements ImageInterface
@@ -54,7 +55,9 @@ class Image implements ImageInterface
      */
     public function setGifsiclePath(string $path): self
     {
-        $this->driver->setGifsiclePath($path);
+        if (!$this->driver->setGifsiclePath($path)) {
+            throw InvalidConfigException::gifsicleNotFound($path);
+        }
 
         return $this;
     }
@@ -150,9 +153,30 @@ class Image implements ImageInterface
         $format = $format ?: $this->getExtension();
         $data = $this->toString($format, $quality);
 
-        header('Content-Type: ' . $this->getMimeType());
-        header('Content-Length: ' . strlen($data));
+        if (!headers_sent()) {
+            header('Content-Type: ' . self::getMimeTypeByFormat($format));
+            header('Content-Length: ' . strlen($data));
+        }
+
         echo $data;
+    }
+
+    /**
+     * Get MIME type for an output format
+     *
+     * @param string $format Image format
+     * @return string
+     */
+    private static function getMimeTypeByFormat(string $format): string
+    {
+        return match (strtolower($format)) {
+            'jpg', 'jpeg' => 'image/jpeg',
+            'png' => 'image/png',
+            'gif' => 'image/gif',
+            'webp' => 'image/webp',
+            'bmp' => 'image/bmp',
+            default => 'application/octet-stream',
+        };
     }
 
     /**
@@ -176,7 +200,27 @@ class Image implements ImageInterface
      */
     public function getAspectRatio(): float
     {
-        return $this->getWidth() / $this->getHeight();
+        $height = $this->getHeight();
+
+        return $height > 0 ? $this->getWidth() / $height : 0.0;
+    }
+
+    /**
+     * Ensure the image dimensions are known before geometry math
+     *
+     * @throws ImageException When no image has been loaded
+     */
+    private function ensureLoadedDimensions(): void
+    {
+        if ($this->getWidth() > 0 && $this->getHeight() > 0) {
+            return;
+        }
+
+        $path = $this->driver->getPath();
+
+        throw $path === ''
+            ? ImageException::invalidInput()
+            : ImageException::invalidImage($path);
     }
 
     /**
@@ -212,6 +256,8 @@ class Image implements ImageInterface
         bool $preserveAspectRatio = true,
         bool $upscale = false
     ): self {
+        $this->ensureLoadedDimensions();
+
         $height = $height ?? (int) round(
             $width / $this->getAspectRatio()
         );
@@ -234,6 +280,8 @@ class Image implements ImageInterface
         ?int $height = null,
         string $position = 'center'
     ): self {
+        $this->ensureLoadedDimensions();
+
         $height = $height ?? (int) round(
             $width / $this->getAspectRatio()
         );
@@ -254,7 +302,13 @@ class Image implements ImageInterface
         int $width,
         bool $upscale = false
     ): self {
-        if (!$upscale && $width > $this->getWidth()) {
+        $this->ensureLoadedDimensions();
+
+        if (
+            !$upscale &&
+            !$this->isUpscale() &&
+            $width > $this->getWidth()
+        ) {
             return $this;
         }
 
@@ -277,12 +331,18 @@ class Image implements ImageInterface
         int $height,
         bool $upscale = false
     ): self {
-        if (!$upscale && $height > $this->getHeight()) {
+        $this->ensureLoadedDimensions();
+
+        if (
+            !$upscale &&
+            !$this->isUpscale() &&
+            $height > $this->getHeight()
+        ) {
             return $this;
         }
 
         $width = (int) round($height * $this->getAspectRatio());
-        
+
         $this->driver->resize(
             $width,
             $height,
@@ -300,6 +360,8 @@ class Image implements ImageInterface
         int $maxHeight,
         bool $upscale = false
     ): self {
+        $this->ensureLoadedDimensions();
+
         $ratio = $this->getAspectRatio();
 
         $width = $maxWidth;
@@ -310,7 +372,7 @@ class Image implements ImageInterface
             $width = (int) round($maxHeight * $ratio);
         }
 
-        if (!$upscale) {
+        if (!$upscale && !$this->isUpscale()) {
             $width = min($width, $this->getWidth());
             $height = min($height, $this->getHeight());
         }
@@ -345,15 +407,17 @@ class Image implements ImageInterface
      */
     public function scale(
         float $ratio,
-        bool $allowUpscale = true
+        bool $upscale = false
     ): self {
+        $this->ensureLoadedDimensions();
+
         $width = (int) round($this->getWidth() * $ratio);
         $height = (int) round($this->getHeight() * $ratio);
         $this->driver->resize(
             $width,
             $height,
             false,
-            $allowUpscale
+            $upscale
         );
         return $this;
     }

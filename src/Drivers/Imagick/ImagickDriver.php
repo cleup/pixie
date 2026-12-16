@@ -7,13 +7,29 @@ use ImagickPixel;
 use Cleup\Pixie\Driver;
 use Cleup\Pixie\Exceptions\DriverException;
 use Cleup\Pixie\Exceptions\ImageException;
+use Cleup\Pixie\Optimizers\NativeGifOptimizer;
 
 class ImagickDriver extends Driver
 {
-    /** 
-     * @var \Imagick 
+    /**
+     * @var \Imagick
      */
     private $image;
+
+    /**
+     * @var string|null Original GIF bytes for lossless passthrough
+     */
+    private ?string $gifSource = null;
+
+    /**
+     * @var string|null Original animated WEBP bytes while untouched
+     */
+    private ?string $webpSource = null;
+
+    /**
+     * @var bool Whether frames were modified by an image operation
+     */
+    private bool $gifModified = false;
 
     /**
      * Constructor
@@ -38,20 +54,16 @@ class ImagickDriver extends Driver
             throw ImageException::fileNotFound($path);
         }
 
+        $mimeType = $this->getMimeTypeFromFile($path);
+        $extension = $this->getExtensionFromMimeType($mimeType);
+
+        $this->resetState();
+        $this->setPath($path);
+        $this->setMimeType($mimeType);
+        $this->setExtension($extension);
+
         try {
             $this->image = new Imagick();
-            $this->setPath($path);
-
-            $this->setMimeType(
-                $this->getMimeTypeFromFile($path)
-            );
-
-            $this->setExtension(
-                $this->getExtensionFromMimeType(
-                    $this->getMimeType()
-                )
-            );
-
             $this->image->setBackgroundColor(
                 new ImagickPixel('white')
             );
@@ -63,13 +75,11 @@ class ImagickDriver extends Driver
                 $this->image->getNumberImages() > 1
             );
 
-            $this->setWidth(
-                $this->image->getImageWidth()
-            );
+            $this->applyCanvasSize();
 
-            $this->setHeight(
-                $this->image->getImageHeight()
-            );
+            $sourceBytes = (string) file_get_contents($path);
+            $this->storeGifSource($sourceBytes);
+            $this->storeWebpSource($sourceBytes);
 
             $this->image->setImageBackgroundColor(
                 new ImagickPixel('transparent')
@@ -88,17 +98,17 @@ class ImagickDriver extends Driver
      */
     public function loadFromString(string $data): void
     {
+        $mimeType = $this->getMimeTypeFromString($data);
+        $extension = $this->getExtensionFromMimeType($mimeType);
+
+        $this->resetState();
+        $this->setMimeType($mimeType);
+        $this->setExtension($extension);
+
         try {
             $this->image = new Imagick();
-
-            $this->setMimeType(
-                $this->getMimeTypeFromString($data)
-            );
-
-            $this->setExtension(
-                $this->getExtensionFromMimeType(
-                    $this->getMimeType()
-                )
+            $this->image->setBackgroundColor(
+                new ImagickPixel('white')
             );
 
             $this->image->readImageBlob($data);
@@ -108,16 +118,37 @@ class ImagickDriver extends Driver
                 $this->image->getNumberImages() > 1
             );
 
-            $this->setWidth(
-                $this->image->getImageWidth()
+            $this->applyCanvasSize();
+            $this->storeGifSource($data);
+            $this->storeWebpSource($data);
+
+            $this->image->setImageBackgroundColor(
+                new ImagickPixel('transparent')
             );
 
-            $this->setHeight(
-                $this->image->getImageHeight()
-            );
+            if (in_array($this->getExtension(), ['jpeg', 'jpg'])) {
+                $this->image->setImageColorspace(Imagick::COLORSPACE_SRGB);
+            }
         } catch (\Exception $e) {
             throw ImageException::invalidImage('string data');
         }
+    }
+
+    /**
+     * Reset per-load state so an instance can be reused for another image
+     */
+    private function resetState(): void
+    {
+        $this->image = null;
+        $this->gifSource = null;
+        $this->webpSource = null;
+        $this->gifModified = false;
+        $this->setPath('');
+        $this->setIsAnimated(false);
+        $this->setWidth(0);
+        $this->setHeight(0);
+        $this->setMimeType('');
+        $this->setExtension('');
     }
 
     /**
@@ -128,10 +159,49 @@ class ImagickDriver extends Driver
         ?int $quality = null,
         ?string $format = null
     ): bool {
-        $format = $format ?: $this->getExtension();
-        $format = strtolower($format);
+        if (!$this->image instanceof Imagick) {
+            throw $this->getPath() === ''
+                ? ImageException::invalidInput()
+                : ImageException::invalidImage($this->getPath());
+        }
 
-        // Special handling for GIF with gifsicle
+        $format = $this->resolveOutputFormat(
+            $format,
+            $path,
+            $this->getExtension()
+        );
+
+        $dir = dirname($path);
+
+        if (
+            !is_dir($dir) &&
+            !@mkdir($dir, 0755, true) &&
+            !is_dir($dir)
+        ) {
+            throw ImageException::directoryNotFound($dir);
+        }
+
+        if ($format === 'webp' && $this->isAnimated()) {
+            if (
+                $quality === null &&
+                !$this->gifModified &&
+                $this->webpSource !== null
+            ) {
+                return file_put_contents($path, $this->webpSource) !== false;
+            }
+
+            try {
+                return $this->saveAnimatedWebp(
+                    $path,
+                    $this->normalizeQuality($quality, 'webp')
+                );
+            } catch (ImageException $e) {
+                throw $e;
+            } catch (\Throwable $e) {
+                throw ImageException::operationFailed('save', $e);
+            }
+        }
+
         if (
             $format === 'gif' &&
             $this->isEnabledGifsicle() &&
@@ -140,20 +210,68 @@ class ImagickDriver extends Driver
             return $this->saveGifOptimally($path, $quality);
         }
 
-        // Normal handling for other formats
+        if (
+            $format === 'gif' &&
+            ($data = $this->getGifPassthroughData($quality)) !== null
+        ) {
+            if (file_put_contents($path, $data) === false) {
+                throw ImageException::directoryNotFound($dir);
+            }
+
+            return true;
+        }
+
         $quality = $this->normalizeQuality($quality, $format);
 
         try {
-            $image = $this->prepareImageForSave($format, $quality);
-
-            if ($this->isAnimated() && $format === 'gif') {
+            if ($format === 'gif') {
                 return $this->saveGifWithColorReduction($path, $quality);
             }
 
+            $image = $this->prepareImageForSave($format, $quality);
+
             return $image->writeImage($path);
-        } catch (\Exception $e) {
-            throw ImageException::operationFailed('save');
+        } catch (ImageException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            throw ImageException::operationFailed('save', $e);
         }
+    }
+
+    /**
+     * Save animated WEBP preserving all frames
+     *
+     * @param string $path Output file path
+     * @param int $quality Quality level (0-100)
+     * @return bool Success status
+     * @throws \Exception When the ImageMagick build cannot write animated WEBP
+     */
+    private function saveAnimatedWebp(
+        string $path,
+        int $quality
+    ): bool {
+        $image = clone $this->image;
+        $image = $image->coalesceImages();
+        $image->stripImage();
+        $image->setImageFormat('WEBP');
+        $image->setImageCompressionQuality($quality);
+        $image->setOption('webp:method', (string) $this->getWebpMethod($quality));
+        $image->setOption('webp:auto-filter', 'true');
+
+        foreach ($image as $frame) {
+            $frame->setImageFormat('WEBP');
+            $frame->setImageCompressionQuality($quality);
+            $frame->setOption('webp:method', (string) $this->getWebpMethod($quality));
+            $frame->setOption('webp:auto-filter', 'true');
+        }
+
+        $dir = dirname($path);
+
+        if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
+            throw ImageException::directoryNotFound($dir);
+        }
+
+        return $image->writeImages($path, true);
     }
 
     /**
@@ -163,8 +281,14 @@ class ImagickDriver extends Driver
      * @param int|null $quality Quality level
      * @return bool
      */
-    protected function saveGifDirect(string $path, ?int $quality = null): bool
-    {
+    protected function saveGifDirect(
+        string $path,
+        ?int $quality = null
+    ): bool {
+        if (($data = $this->getGifPassthroughData($quality)) !== null) {
+            return file_put_contents($path, $data) !== false;
+        }
+
         return $this->saveGifWithColorReduction(
             $path,
             $this->normalizeQuality($quality, 'gif')
@@ -172,8 +296,8 @@ class ImagickDriver extends Driver
     }
 
     /**
-     * Save GIF with color reduction based on quality
-     * 
+     * Save GIF with palette reduction and frame optimization
+     *
      * @param string $path Output file path
      * @param int $quality Quality level (0-100)
      * @return bool Success status
@@ -182,74 +306,115 @@ class ImagickDriver extends Driver
         string $path,
         int $quality
     ): bool {
-        $image = clone $this->image;
-
         try {
-            $this->removeAllMetadataReal($image);
-
-            if (!$this->isAnimated()) {
-                $currentColors = $image->getImageColors();
-                $colors = $this->calculateRealColors(
-                    $quality,
-                    $currentColors
-                );
-
-                if ($currentColors > $colors) {
-                    $image->quantizeImage(
-                        $colors,
-                        Imagick::COLORSPACE_SRGB,
-                        0,
-                        false,
-                        false
-                    );
-                }
-            } else {
-                // For animated GIFs - common palette
-                $image = $image->coalesceImages();
-                $this->removeAllMetadataReal($image);
-                $allFrames = new Imagick();
-
-                foreach ($image as $frame) {
-                    $allFrames->addImage($frame->getImage());
-                }
-
-                $currentColors = $image->getImageColors();
-                $colors = $this->calculateRealColors($quality, $currentColors);
-                $colors = $colors >  $currentColors ? $currentColors : $colors;
-                $allFrames->quantizeImage(
-                    $colors,
-                    Imagick::COLORSPACE_SRGB,
-                    0,
-                    false,
-                    false
-                );
-
-                // Apply common palette
-                foreach ($image as $frame) {
-                    $frame->remapImage(
-                        $allFrames,
-                        Imagick::DITHERMETHOD_NO
-                    );
-                    $frame->setCompressionQuality($quality);
-                }
-
-                $image->deconstructImages();
-                $allFrames->destroy();
-                $image->setImageCompression(Imagick::COMPRESSION_LZW);
-                $image->optimizeImageLayers();
-                $this->removeAllMetadataReal($image);
-            }
-
-            // 4. Save
             if ($this->isAnimated()) {
-                return $image->writeImages($path, true);
+                $data = $this->encodeAnimatedGifNative($quality);
+
+                if ($data === '') {
+                    return false;
+                }
+
+                $dir = dirname($path);
+
+                if (!is_dir($dir)) {
+                    mkdir($dir, 0755, true);
+                }
+
+                return file_put_contents($path, $data) !== false;
             }
 
-            return $image->writeImage($path);
+            return $this->saveStaticGif($path, $quality);
         } catch (\Exception $e) {
-            // Fallback
             return $this->saveGifSimple($path);
         }
+    }
+
+    /**
+     * Encode an animated GIF through the native optimizer.
+     *
+     * @param int $quality Quality level (0-100)
+     * @return string GIF binary data
+     */
+    private function encodeAnimatedGifNative(int $quality): string
+    {
+        $image = clone $this->image;
+        $image = $image->coalesceImages();
+
+        $frames = [];
+        $delays = [];
+        $image->setFirstIterator();
+
+        do {
+            $image->setImageFormat('PNG');
+            $frameImage = @imagecreatefromstring(
+                $image->getImageBlob()
+            );
+
+            if ($frameImage instanceof \GdImage) {
+                $frames[] = $frameImage;
+                $delays[] = $image->getImageDelay();
+            }
+        } while ($image->nextImage());
+
+        if (empty($frames)) {
+            return '';
+        }
+
+        $image->setFirstIterator();
+        $iterations = $image->getImageIterations();
+        $pageGeometry = $image->getImagePage();
+        $image->destroy();
+
+        return (new NativeGifOptimizer())->encodeFrames(
+            $frames,
+            $delays,
+            $iterations === 1 ? null : $iterations,
+            (int) $pageGeometry['width'],
+            (int) $pageGeometry['height'],
+            $this->calculateRealColors($quality, 256)
+        );
+    }
+
+    /**
+     * Save a static GIF with quality-based color reduction
+     *
+     * @param string $path Output file path
+     * @param int $quality Quality level (0-100)
+     * @return bool Success status
+     */
+    private function saveStaticGif(
+        string $path,
+        int $quality
+    ): bool {
+        return $this->prepareStaticGif($quality)->writeImage($path);
+    }
+
+    /**
+     * Prepare a GIF image with quality-based color reduction
+     *
+     * @param int $quality Quality level (0-100)
+     * @return Imagick Prepared GIF image
+     */
+    private function prepareStaticGif(int $quality): Imagick
+    {
+        $image = clone $this->image;
+        $this->removeAllMetadataReal($image);
+        $image->setImageFormat('GIF');
+
+        $currentColors = $image->getImageColors();
+        $colors = $this->calculateRealColors($quality, 256);
+
+        if ($currentColors < 1 || $colors < $currentColors) {
+            $image->quantizeImage(
+                $colors,
+                Imagick::COLORSPACE_SRGB,
+                0,
+                false,
+                false
+            );
+        }
+
+        return $image;
     }
 
     /**
@@ -262,17 +427,14 @@ class ImagickDriver extends Driver
         try {
             $image->stripImage();
 
-            // Remove ALL profiles that may exist
             $profiles = $image->getImageProfiles('*', false);
-            foreach ($profiles as $profile) {
+            foreach (array_keys($profiles) as $profileName) {
                 try {
-                    $image->removeImageProfile($profile);
+                    $image->removeImageProfile($profileName);
                 } catch (\Exception $e) {
-                    // Ignore
                 }
             }
 
-            // Clear properties
             $image->setImageProperty('comment', '');
             $image->setImageProperty('date:create', '');
             $image->setImageProperty('date:modify', '');
@@ -306,56 +468,195 @@ class ImagickDriver extends Driver
         ?string $format = null,
         ?int $quality = null
     ): string {
-        $format = $format ?: $this->getExtension();
+        if (!$this->image instanceof Imagick) {
+            throw $this->getPath() === ''
+                ? ImageException::invalidInput()
+                : ImageException::invalidImage($this->getPath());
+        }
+
+        $format = strtolower($format ?: $this->getExtension());
+
+        if ($format === 'webp' && $this->isAnimated()) {
+            if (
+                $quality === null &&
+                !$this->gifModified &&
+                $this->webpSource !== null
+            ) {
+                return $this->webpSource;
+            }
+
+            $tempFile = $this->createTempFilePath();
+            $webpQuality = $this->normalizeQuality($quality, 'webp');
+
+            try {
+                if (!$this->saveAnimatedWebp($tempFile, $webpQuality)) {
+                    throw ImageException::operationFailed('get string');
+                }
+
+                return $this->getTempFile($tempFile);
+            } catch (ImageException $e) {
+                throw $e;
+            } catch (\Throwable $e) {
+                throw ImageException::operationFailed('get string', $e);
+            } finally {
+                if (is_file($tempFile)) {
+                    @unlink($tempFile);
+                }
+            }
+        }
+
+        if (
+            $format === 'gif' &&
+            $this->isEnabledGifsicle() &&
+            $this->getGifsicle() !== null
+        ) {
+            $tempFile = $this->createTempFilePath();
+
+            try {
+                if ($this->saveGifOptimally($tempFile, $quality)) {
+                    return $this->getTempFile($tempFile);
+                }
+            } finally {
+                if (is_file($tempFile)) {
+                    @unlink($tempFile);
+                }
+            }
+        }
+
+        if (
+            $format === 'gif' &&
+            ($data = $this->getGifPassthroughData($quality)) !== null
+        ) {
+            return $data;
+        }
+
         $quality = $this->normalizeQuality($quality, $format);
 
         try {
-            // Special handling for GIF with gifsicle
-            if (
-                $format === 'gif' &&
-                $this->isEnabledGifsicle() &&
-                $this->getGifsicle() !== null
-            ) {
-                $tempFile = $this->createTempFilePath();
-                $this->saveGifOptimally($tempFile, $quality);
+            if ($format === 'gif') {
+                if ($this->isAnimated()) {
+                    return $this->encodeAnimatedGifNative($quality);
+                }
 
-                return $this->getTempFile($tempFile);
+                return $this->prepareStaticGif($quality)->getImagesBlob();
             }
 
             $image = $this->prepareImageForSave($format, $quality);
 
-            if ($this->isAnimated() && $format === 'gif') {
-                $image = $image->deconstructImages();
-            }
-
             return $image->getImagesBlob();
-        } catch (\Exception $e) {
-            throw ImageException::operationFailed('get string');
+        } catch (ImageException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            throw ImageException::operationFailed('get string', $e);
         }
     }
 
     /**
-     * Execute operation with coalesced images for animated GIFs
-     * 
-     * @param callable $operation Operation to execute
+     * Store the canvas geometry after loading.
+     */
+    private function applyCanvasSize(): void
+    {
+        if ($this->isAnimated()) {
+            $this->image->setFirstIterator();
+            $pageGeometry = $this->image->getImagePage();
+            $this->setWidth((int) $pageGeometry['width']);
+            $this->setHeight((int) $pageGeometry['height']);
+
+            return;
+        }
+
+        $this->setWidth($this->image->getImageWidth());
+        $this->setHeight($this->image->getImageHeight());
+    }
+
+    /**
+     * Remember original GIF bytes while frames are untouched
+     *
+     * @param string $sourceBytes Original file bytes
+     */
+    private function storeGifSource(string $sourceBytes): void
+    {
+        if ($this->getExtension() === 'gif') {
+            $this->gifSource = $sourceBytes;
+            $this->gifModified = false;
+
+            return;
+        }
+
+        $this->gifSource = null;
+    }
+
+    /**
+     * Remember original animated WEBP bytes while frames are untouched
+     *
+     * @param string $sourceBytes Original file bytes
+     */
+    private function storeWebpSource(string $sourceBytes): void
+    {
+        if ($this->isAnimated() && $this->getExtension() === 'webp') {
+            $this->webpSource = $sourceBytes;
+
+            return;
+        }
+
+        $this->webpSource = null;
+    }
+
+    /**
+     * Original GIF bytes when nothing was modified and no lossy
+     * quality was requested
+     *
+     * @param int|null $quality Quality level
+     * @return string|null
+     */
+    private function getGifPassthroughData(?int $quality): ?string
+    {
+        if (
+            $quality === null &&
+            !$this->gifModified &&
+            $this->gifSource !== null
+        ) {
+            return $this->gifSource;
+        }
+
+        return null;
+    }
+
+    /**
+     * Ensure an image has been loaded
+     *
+     * @throws ImageException When no image is loaded
+     */
+    private function ensureImage(): void
+    {
+        if ($this->image instanceof Imagick) {
+            return;
+        }
+
+        throw $this->getPath() === ''
+            ? ImageException::invalidInput()
+            : ImageException::invalidImage($this->getPath());
+    }
+
+    /**
+     * Run an operation on coalesced animated frames and deconstruct afterwards
+     *
+     * @param callable $operation Operation to run
+     * @throws ImageException When no image is loaded
      */
     private function withCoalesced(callable $operation): void
     {
-        if (!$this->image) {
-            if (empty($this->getPath())) {
-                throw ImageException::invalidInput();
-            } else {
-                throw ImageException::invalidImage(
-                    $this->getPath()
-                );
-            }
-        }
+        $this->ensureImage();
 
         $wasCoalesced = false;
 
         if ($this->isAnimated()) {
             $this->image = $this->image->coalesceImages();
             $wasCoalesced = true;
+        }
+
+        if ($this->isAnimated() || $this->getExtension() === 'gif') {
+            $this->gifModified = true;
         }
 
         $operation();
@@ -382,16 +683,21 @@ class ImagickDriver extends Driver
         bool $preserveAspectRatio = true,
         bool $upscale = false
     ): void {
+        $this->ensureImage();
         $this->image = $this->image->coalesceImages();
 
-        try {
-            if (!$upscale) {
-                $origWidth = $this->image->getImageWidth();
-                $origHeight = $this->image->getImageHeight();
+        if ($this->isAnimated() || $this->getExtension() === 'gif') {
+            $this->gifModified = true;
+        }
 
-                if ($width > $origWidth || $height > $origHeight) {
-                    $width = min($width, $origWidth);
-                    $height = min($height, $origHeight);
+        try {
+            if (!$upscale && !$this->isUpscale()) {
+                $originalWidth = $this->image->getImageWidth();
+                $originalHeight = $this->image->getImageHeight();
+
+                if ($width > $originalWidth || $height > $originalHeight) {
+                    $width = min($width, $originalWidth);
+                    $height = min($height, $originalHeight);
                 }
             }
 
@@ -404,10 +710,10 @@ class ImagickDriver extends Driver
                     $preserveAspectRatio
                 );
 
-                $currentW = $this->image->getImageWidth();
-                $currentH = $this->image->getImageHeight();
+                $currentWidth = $this->image->getImageWidth();
+                $currentHeight = $this->image->getImageHeight();
 
-                $this->image->setImagePage($currentW, $currentH, 0, 0);
+                $this->image->setImagePage($currentWidth, $currentHeight, 0, 0);
             } while ($this->image->nextImage());
 
             $this->image = $this->image->deconstructImages();
@@ -419,14 +725,14 @@ class ImagickDriver extends Driver
             $this->setHeight(
                 $this->image->getImageHeight()
             );
-        } catch (ImageException $e) {
+        } catch (\Exception $e) {
             throw ImageException::operationFailed('resize');
         }
     }
 
 
     /**
-     * Fit image to dimensions (обрезает до указанных размеров)
+     * Fit image to dimensions
      * 
      * @param int $width Target width
      * @param int $height Target height
@@ -437,29 +743,31 @@ class ImagickDriver extends Driver
         int $height,
         bool $upscale = false
     ): void {
-        $this->withCoalesced(function () use ($width, $height, $upscale) {
-            $currentWidth = $this->image->getImageWidth();
-            $currentHeight = $this->image->getImageHeight();
-            $scale = max($width / $currentWidth, $height / $currentHeight);
+        $this->ensureImage();
+        $currentWidth = $this->getWidth();
+        $currentHeight = $this->getHeight();
 
-            if (!$upscale && $scale > 1.0) {
-                $scale = 1.0;
-            }
+        if ($currentWidth < 1 || $currentHeight < 1) {
+            throw ImageException::invalidImage($this->getPath());
+        }
 
-            $newWidth = (int) round($currentWidth * $scale);
-            $newHeight = (int) round($currentHeight * $scale);
-            $newWidth = max(1, $newWidth);
-            $newHeight = max(1, $newHeight);
+        $scale = max($width / $currentWidth, $height / $currentHeight);
 
-            $this->resize($newWidth, $newHeight, true, true);
+        if (!$upscale && !$this->isUpscale() && $scale > 1.0) {
+            $scale = 1.0;
+        }
 
-            $x = max(0, (int) round(($newWidth - $width) / 2));
-            $y = max(0, (int) round(($newHeight - $height) / 2));
-            $cropWidth = min($width, $newWidth);
-            $cropHeight = min($height, $newHeight);
+        $newWidth = max(1, (int) round($currentWidth * $scale));
+        $newHeight = max(1, (int) round($currentHeight * $scale));
 
-            $this->crop($x, $y, $cropWidth, $cropHeight);
-        });
+        $this->resize($newWidth, $newHeight, true, true);
+
+        $x = max(0, (int) (($newWidth - $width) / 2));
+        $y = max(0, (int) (($newHeight - $height) / 2));
+        $cropWidth = min($width, $newWidth);
+        $cropHeight = min($height, $newHeight);
+
+        $this->crop($x, $y, $cropWidth, $cropHeight);
     }
 
     /**
@@ -470,27 +778,29 @@ class ImagickDriver extends Driver
         int $height,
         string $position = 'center'
     ): void {
-        $this->image = $this->image->coalesceImages();
+        $this->withCoalesced(function () use ($width, $height, $position) {
+            try {
+                if ($this->isAnimated()) {
+                    foreach ($this->image as $frame) {
+                        $this->resizeFrameCanvas($frame, $width, $height, $position);
+                        $frame->setImagePage($width, $height, 0, 0);
+                    }
+                } else {
+                    $this->resizeFrameCanvas(
+                        $this->image,
+                        $width,
+                        $height,
+                        $position
+                    );
+                    $this->image->setImagePage($width, $height, 0, 0);
+                }
 
-        try {
-            $this->image->setFirstIterator();
-            do {
-                $this->resizeFrameCanvas(
-                    $this->image,
-                    $width,
-                    $height,
-                    $position
-                );
-
-                $this->image->setImagePage($width, $height, 0, 0);
-            } while ($this->image->nextImage());
-
-            $this->image = $this->image->optimizeImageLayers();
-            $this->setWidth($width);
-            $this->setHeight($height);
-        } catch (\Exception $e) {
-            throw ImageException::operationFailed('resize canvas');
-        }
+                $this->setWidth($width);
+                $this->setHeight($height);
+            } catch (\Exception $e) {
+                throw ImageException::operationFailed('resize canvas');
+            }
+        });
     }
 
 
@@ -528,9 +838,6 @@ class ImagickDriver extends Driver
         });
     }
 
-    /**
-     * {@inheritdoc}
-     */
     /**
      * {@inheritdoc}
      */
@@ -581,6 +888,10 @@ class ImagickDriver extends Driver
      */
     public function flip(string $mode = 'horizontal'): void
     {
+        if (!in_array($mode, ['horizontal', 'vertical'], true)) {
+            throw new \InvalidArgumentException("Invalid flip mode: {$mode}");
+        }
+
         $this->withCoalesced(function () use ($mode) {
             try {
                 if ($this->isAnimated()) {
@@ -609,6 +920,18 @@ class ImagickDriver extends Driver
      */
     public function blur(int $amount = 1): void
     {
+        $amount = max(0, $amount);
+
+        if ($amount === 0) {
+            return;
+        }
+
+        $this->ensureImage();
+
+        if ($this->isAnimated() || $this->getExtension() === 'gif') {
+            $this->gifModified = true;
+        }
+
         if ($this->isAnimated()) {
             $this->applyBlurToAnimatedGif($amount);
         } else {
@@ -624,10 +947,7 @@ class ImagickDriver extends Driver
     private function applyBlurToStaticImage(int $amount): void
     {
         try {
-            $radius = min(10, max(1, $amount));
-            $sigma = min(5, max(0.5, $amount * 0.7));
-
-            $this->image->blurImage($radius, $sigma);
+            $this->image->blurImage(0, 0.7 * sqrt($amount));
         } catch (\Exception $e) {
             throw ImageException::operationFailed('blur');
         }
@@ -643,15 +963,13 @@ class ImagickDriver extends Driver
         try {
             $image = clone $this->image;
             $image = $image->coalesceImages();
+            $this->gifModified = true;
+
+            $sigma = 0.7 * sqrt($amount);
 
             foreach ($image as $frame) {
-                $radius = min(5, max(1, $amount));
-                $sigma = min(3, max(0.5, $amount * 0.5));
+                $frame->blurImage(0, $sigma);
 
-                // Применяем размытие к текущему кадру
-                $frame->blurImage($radius, $sigma);
-
-                // Обновляем границы кадра
                 $frame->setImagePage(
                     $frame->getImageWidth(),
                     $frame->getImageHeight(),
@@ -682,14 +1000,23 @@ class ImagickDriver extends Driver
      */
     public function sharpen(int $amount = 1): void
     {
-        $this->withCoalesced(function () use ($amount) {
+        $amount = max(0, $amount);
+        $strength = $amount / 10;
+        $kernel = [
+            -$strength, -$strength, -$strength,
+            -$strength, 8 * $strength + 1, -$strength,
+            -$strength, -$strength, -$strength,
+        ];
+        $channels = Imagick::CHANNEL_RED | Imagick::CHANNEL_GREEN | Imagick::CHANNEL_BLUE;
+
+        $this->withCoalesced(function () use ($kernel, $channels) {
             try {
                 if ($this->isAnimated()) {
                     foreach ($this->image as $frame) {
-                        $frame->sharpenImage(0, $amount);
+                        $frame->convolveImage($kernel, $channels);
                     }
                 } else {
-                    $this->image->sharpenImage(0, $amount);
+                    $this->image->convolveImage($kernel, $channels);
                 }
             } catch (\Exception $e) {
                 throw ImageException::operationFailed('sharpen');
@@ -702,14 +1029,16 @@ class ImagickDriver extends Driver
      */
     public function brightness(int $level): void
     {
+        $level = max(-100, min(100, $level));
+
         $this->withCoalesced(function () use ($level) {
             try {
                 if ($this->isAnimated()) {
                     foreach ($this->image as $frame) {
-                        $frame->modulateImage(100 + $level, 100, 100);
+                        $frame->brightnessContrastImage($level, 0);
                     }
                 } else {
-                    $this->image->modulateImage(100 + $level, 100, 100);
+                    $this->image->brightnessContrastImage($level, 0);
                 }
             } catch (\Exception $e) {
                 throw ImageException::operationFailed('brightness');
@@ -722,14 +1051,21 @@ class ImagickDriver extends Driver
      */
     public function contrast(int $level): void
     {
-        $this->withCoalesced(function () use ($level) {
+        $level = max(-100, min(100, $level));
+
+        $slope = ((100 + $level) / 100) ** 2;
+        $contrast = $level >= 0
+            ? 100 * (1 - 1 / $slope)
+            : 100 * ($slope - 1);
+
+        $this->withCoalesced(function () use ($contrast) {
             try {
                 if ($this->isAnimated()) {
                     foreach ($this->image as $frame) {
-                        $frame->sigmoidalContrastImage(true, $level / 10, 0);
+                        $frame->brightnessContrastImage(0, $contrast);
                     }
                 } else {
-                    $this->image->sigmoidalContrastImage(true, $level / 10, 0);
+                    $this->image->brightnessContrastImage(0, $contrast);
                 }
             } catch (\Exception $e) {
                 throw ImageException::operationFailed('contrast');
@@ -836,14 +1172,32 @@ class ImagickDriver extends Driver
      */
     public function greyscale(): void
     {
-        $this->withCoalesced(function () {
+        $matrix = [
+            0.299, 0.587, 0.114, 0, 0,
+            0.299, 0.587, 0.114, 0, 0,
+            0.299, 0.587, 0.114, 0, 0,
+            0, 0, 0, 1, 0,
+            0, 0, 0, 0, 1,
+        ];
+
+        $this->withCoalesced(function () use ($matrix) {
             try {
                 if ($this->isAnimated()) {
                     foreach ($this->image as $frame) {
-                        $frame->setImageType(Imagick::IMGTYPE_GRAYSCALE);
+                        $frame->colorMatrixImage($matrix);
+                        $frame->setImageType(
+                            $frame->getImageAlphaChannel()
+                                ? Imagick::IMGTYPE_GRAYSCALEMATTE
+                                : Imagick::IMGTYPE_GRAYSCALE
+                        );
                     }
                 } else {
-                    $this->image->setImageType(Imagick::IMGTYPE_GRAYSCALE);
+                    $this->image->colorMatrixImage($matrix);
+                    $this->image->setImageType(
+                        $this->image->getImageAlphaChannel()
+                            ? Imagick::IMGTYPE_GRAYSCALEMATTE
+                            : Imagick::IMGTYPE_GRAYSCALE
+                    );
                 }
             } catch (\Exception $e) {
                 throw ImageException::operationFailed('greyscale');
@@ -856,14 +1210,22 @@ class ImagickDriver extends Driver
      */
     public function sepia(): void
     {
-        $this->withCoalesced(function () {
+        $matrix = [
+            0.393, 0.769, 0.189, 0, 0,
+            0.349, 0.686, 0.168, 0, 0,
+            0.272, 0.534, 0.131, 0, 0,
+            0, 0, 0, 1, 0,
+            0, 0, 0, 0, 1,
+        ];
+
+        $this->withCoalesced(function () use ($matrix) {
             try {
                 if ($this->isAnimated()) {
                     foreach ($this->image as $frame) {
-                        $frame->sepiaToneImage(80);
+                        $frame->colorMatrixImage($matrix);
                     }
                 } else {
-                    $this->image->sepiaToneImage(80);
+                    $this->image->colorMatrixImage($matrix);
                 }
             } catch (\Exception $e) {
                 throw ImageException::operationFailed('sepia');
@@ -876,28 +1238,16 @@ class ImagickDriver extends Driver
      */
     public function pixelate(int $size): void
     {
+        $size = max(1, $size);
+
         $this->withCoalesced(function () use ($size) {
             try {
                 if ($this->isAnimated()) {
                     foreach ($this->image as $frame) {
-                        $frame->scaleImage(
-                            max(1, $this->getWidth() / $size),
-                            max(1, $this->getHeight() / $size)
-                        );
-                        $frame->scaleImage(
-                            $this->getWidth(),
-                            $this->getHeight()
-                        );
+                        $this->applyPixelateToFrame($frame, $size);
                     }
                 } else {
-                    $this->image->scaleImage(
-                        max(1, $this->getWidth() / $size),
-                        max(1, $this->getHeight() / $size)
-                    );
-                    $this->image->scaleImage(
-                        $this->getWidth(),
-                        $this->getHeight()
-                    );
+                    $this->applyPixelateToFrame($this->image, $size);
                 }
             } catch (\Exception $e) {
                 throw ImageException::operationFailed('pixelate');
@@ -906,10 +1256,96 @@ class ImagickDriver extends Driver
     }
 
     /**
+     * Apply pixelation to a single frame
+     *
+     * @param Imagick $frame Image frame
+     * @param int $size Block size
+     */
+    private function applyPixelateToFrame(Imagick $frame, int $size): void
+    {
+        $width = $frame->getImageWidth();
+        $height = $frame->getImageHeight();
+        $columns = intdiv($width, $size);
+        $rows = intdiv($height, $size);
+        $fullWidth = $columns * $size;
+        $fullHeight = $rows * $size;
+
+        if ($columns === 0 && $rows === 0) {
+            $frame->resizeImage(1, 1, Imagick::FILTER_BOX, 1);
+            $frame->resizeImage($width, $height, Imagick::FILTER_POINT, 1);
+
+            return;
+        }
+
+        $regions = [];
+
+        if ($columns > 0 && $rows > 0) {
+            $regions[] = [$fullWidth, $fullHeight, 0, 0, $columns, $rows];
+        }
+
+        if ($width > $fullWidth) {
+            if ($rows > 0) {
+                $regions[] = [
+                    $width - $fullWidth,
+                    $fullHeight,
+                    $fullWidth,
+                    0,
+                    1,
+                    $rows,
+                ];
+            }
+
+            $cornerY = $rows > 0 ? $fullHeight : 0;
+            $cornerHeight = $height - $cornerY;
+
+            if ($cornerHeight > 0) {
+                $regions[] = [
+                    $width - $fullWidth,
+                    $cornerHeight,
+                    $fullWidth,
+                    $cornerY,
+                    1,
+                    1,
+                ];
+            }
+        }
+
+        if ($columns > 0 && $height > $fullHeight) {
+            $regions[] = [
+                $fullWidth,
+                $height - $fullHeight,
+                0,
+                $fullHeight,
+                $columns,
+                1,
+            ];
+        }
+
+        foreach ($regions as [$regionWidth, $regionHeight, $offsetX, $offsetY, $blocksX, $blocksY]) {
+            $region = $frame->getImageRegion(
+                $regionWidth,
+                $regionHeight,
+                $offsetX,
+                $offsetY
+            );
+            $region->setImagePage(0, 0, 0, 0);
+            $region->resizeImage($blocksX, $blocksY, Imagick::FILTER_BOX, 1);
+            $region->resizeImage($regionWidth, $regionHeight, Imagick::FILTER_POINT, 1);
+            $frame->compositeImage(
+                $region,
+                Imagick::COMPOSITE_COPY,
+                $offsetX,
+                $offsetY
+            );
+            $region->clear();
+        }
+    }
+
+    /**
      * {@inheritdoc}
      */
     public function watermark(
-        $watermark,
+        mixed $watermark,
         string $position = 'bottom-right',
         int $offsetX = 10,
         int $offsetY = 10
@@ -927,15 +1363,15 @@ class ImagickDriver extends Driver
                     $watermarkImage = $watermark;
                 }
 
-                $wmWidth = $watermarkImage->getImageWidth();
-                $wmHeight = $watermarkImage->getImageHeight();
+                $watermarkWidth = $watermarkImage->getImageWidth();
+                $watermarkHeight = $watermarkImage->getImageHeight();
 
                 list($x, $y) = $this->calculatePosition(
                     $position,
                     $this->getWidth(),
                     $this->getHeight(),
-                    $wmWidth,
-                    $wmHeight,
+                    $watermarkWidth,
+                    $watermarkHeight,
                     $offsetX,
                     $offsetY
                 );
@@ -968,10 +1404,26 @@ class ImagickDriver extends Driver
      */
     public function stripExif(): void
     {
+        $this->ensureImage();
+
         try {
-            $this->image->stripImage();
-        } catch (\Exception $e) {
-            throw ImageException::operationFailed('strip exif');
+            if ($this->isAnimated()) {
+                $this->image->setFirstIterator();
+
+                do {
+                    $this->image->stripImage();
+                } while ($this->image->nextImage());
+
+                $this->image->setFirstIterator();
+            } else {
+                $this->image->stripImage();
+            }
+
+            if ($this->isAnimated() || $this->getExtension() === 'gif') {
+                $this->gifModified = true;
+            }
+        } catch (\Throwable $e) {
+            throw ImageException::operationFailed('strip exif', $e);
         }
     }
 
@@ -1019,11 +1471,7 @@ class ImagickDriver extends Driver
             case 'bmp':
                 return $this->processBmp($image);
             default:
-                if ($format !== $this->getExtension()) {
-                    $image->setImageFormat($format);
-                }
-                $image->stripImage();
-                return $image;
+                throw ImageException::unsupportedFormat($format);
         }
     }
 
@@ -1085,8 +1533,9 @@ class ImagickDriver extends Driver
     }
 
     /**
-     * Process PNG with proper compression
-     * 
+     * Process PNG. PNG is lossless, so quality only controls the
+     * compression effort and never alters pixels
+     *
      * @param Imagick $image Image object
      * @param int $quality Quality level
      * @return Imagick Processed image
@@ -1097,33 +1546,9 @@ class ImagickDriver extends Driver
         $pngImage->setImageFormat('PNG');
         $pngImage->stripImage();
 
-        $hasAlpha = $pngImage->getImageAlphaChannel();
-
-        if ($quality >= 95) {
-            $pngImage->setImageCompression(Imagick::COMPRESSION_ZIP);
-            $pngImage->setImageCompressionQuality(9);
-        } else {
-            if ($quality >= 70) {
-                $colors = (int)(128 + ($quality - 70) * 4.2);
-            } else {
-                $colors = max(16, (int)($quality * 2.56));
-            }
-
-            $pngImage->quantizeImage(
-                $colors,
-                Imagick::COLORSPACE_SRGB,
-                0,
-                true,
-                false
-            );
-
-            if ($hasAlpha) {
-                $pngImage->setImageAlphaChannel(Imagick::ALPHACHANNEL_ACTIVATE);
-            }
-
-            $pngImage->setImageCompression(Imagick::COMPRESSION_ZIP);
-            $pngImage->setImageCompressionQuality(9);
-        }
+        $compression = (int) round(9 - ($quality * 9 / 100));
+        $pngImage->setImageCompression(Imagick::COMPRESSION_ZIP);
+        $pngImage->setImageCompressionQuality(max(1, min(9, $compression)));
 
         $pngImage->setImageDepth(8);
         $pngImage->setOption('png:include-chunk', 'none');
@@ -1148,12 +1573,9 @@ class ImagickDriver extends Driver
         $jpegImage->setImageCompression(Imagick::COMPRESSION_JPEG);
         $jpegImage->stripImage();
 
-        if ($quality >= 90) {
-            $jpegImage->setInterlaceScheme(Imagick::INTERLACE_NO);
-        } elseif ($quality >= 70) {
-            $jpegImage->setInterlaceScheme(Imagick::INTERLACE_NO);
-        } else {
-            $jpegImage->setInterlaceScheme(Imagick::INTERLACE_NO);
+        $jpegImage->setInterlaceScheme(Imagick::INTERLACE_NO);
+
+        if ($quality < 70) {
             $jpegImage->setSamplingFactors(['2x2', '1x1', '1x1']);
         }
 
@@ -1193,26 +1615,6 @@ class ImagickDriver extends Driver
     }
 
     /**
-     * Set image quality with optimal settings
-     * 
-     * @param Imagick $image Image object
-     * @param int $quality Quality level
-     * @param string $format Image format
-     */
-    private function setImageQuality(
-        Imagick $image,
-        int $quality,
-        string $format
-    ): void {
-        if (in_array($format, ['jpeg', 'jpg', 'webp'])) {
-            $image->setImageCompressionQuality($quality);
-        } elseif ($format === 'png') {
-            $compression = $this->getPngQuality($quality);
-            $image->setImageCompressionQuality($compression);
-        }
-    }
-
-    /**
      * Resize canvas for single frame
      * 
      * @param Imagick $frame Image frame
@@ -1237,11 +1639,19 @@ class ImagickDriver extends Driver
             $frameHeight
         );
 
+        $background = in_array(
+            $this->getExtension(),
+            ['png', 'gif', 'webp'],
+            true
+        ) ? 'transparent' : 'black';
+
+        $frame->setImageBackgroundColor(new ImagickPixel($background));
+
         $frame->extentImage(
             $width,
             $height,
-            -(int)$x,
-            -(int)$y
+            -(int) $x,
+            -(int) $y
         );
     }
 }

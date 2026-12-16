@@ -2,6 +2,8 @@
 
 namespace Cleup\Pixie\Interfaces;
 
+use Cleup\Pixie\Exceptions\InvalidConfigException;
+
 interface ImageInterface
 {
     /**
@@ -17,7 +19,7 @@ interface ImageInterface
      * @param bool $enabled Enable or disable upscale mode
      * @return self
      */
-    public function upscale(bool $enabled = true): self;
+    public function upscale(bool $enabled = false): self;
 
     /**
      * Check if upscale is enabled
@@ -45,14 +47,15 @@ interface ImageInterface
      * Set custom path for gifsicle
      *
      * @param string $path Path to gifsicle executable
-     * @return bool
+     * @return self
+     * @throws InvalidConfigException When the executable is not usable
      */
     public function setGifsiclePath(string $path): self;
 
     /**
      * Set a lossy value
      *
-     * @param string $value Lossy value
+     * @param int $value Lossy value
      * @return self
      */
     public function setGifsicleLossy(int $value): self;
@@ -88,7 +91,11 @@ interface ImageInterface
      * @param string|null $format Output format
      * @return bool Success status
      */
-    public function save(string $path, ?int $quality = null, ?string $format = null): bool;
+    public function save(
+        string $path,
+        ?int $quality = null,
+        ?string $format = null
+    ): bool;
 
     /**
      * Get image as binary string
@@ -97,7 +104,10 @@ interface ImageInterface
      * @param int|null $quality Image quality
      * @return string Image binary data
      */
-    public function toString(?string $format = null, ?int $quality = null): string;
+    public function toString(
+        ?string $format = null,
+        ?int $quality = null
+    ): string;
 
     /**
      * Output image to browser
@@ -106,7 +116,10 @@ interface ImageInterface
      * @param int|null $quality Image quality
      * @return void
      */
-    public function output(?string $format = null, ?int $quality = null): void;
+    public function output(
+        ?string $format = null,
+        ?int $quality = null
+    ): void;
 
     /**
      * Get image width
@@ -146,7 +159,7 @@ interface ImageInterface
     /**
      * Check if animated
      *
-     * @return bool True for animated GIF
+     * @return bool True for animated GIF or WebP
      */
     public function isAnimated(): bool;
 
@@ -159,17 +172,26 @@ interface ImageInterface
      * @param bool $upscale Whether to allow upscaling (increasing image size)
      * @return self
      */
-    public function resize(int $width, ?int $height = null, bool $preserveAspectRatio = true, bool $upscale = false): self;
+    public function resize(
+        int $width,
+        ?int $height = null,
+        bool $preserveAspectRatio = true,
+        bool $upscale = false
+    ): self;
 
     /**
      * Resize canvas
      * 
      * @param int $width Canvas width
-     * @param int|null $height Canvas height (null = use width)
+     * @param int|null $height Canvas height (calculated from aspect ratio if not provided)
      * @param string $position Where to place image: 'center', 'top-left', 'bottom-right', etc.
      * @return self
      */
-    public function resizeCanvas(int $width, ?int $height = null, string $position = 'center'): self;
+    public function resizeCanvas(
+        int $width,
+        ?int $height = null,
+        string $position = 'center'
+    ): self;
 
     /**
      * Resize to specific width
@@ -178,7 +200,10 @@ interface ImageInterface
      * @param bool $upscale Allow upscaling
      * @return self
      */
-    public function resizeToWidth(int $width, bool $upscale = false): self;
+    public function resizeToWidth(
+        int $width,
+        bool $upscale = false
+    ): self;
 
     /**
      * Resize to specific height
@@ -187,7 +212,10 @@ interface ImageInterface
      * @param bool $upscale Allow upscaling
      * @return self
      */
-    public function resizeToHeight(int $height, bool $upscale = false): self;
+    public function resizeToHeight(
+        int $height,
+        bool $upscale = false
+    ): self;
 
     /**
      * Resize to fit within dimensions
@@ -197,7 +225,11 @@ interface ImageInterface
      * @param bool $upscale Allow upscaling
      * @return self
      */
-    public function resizeToFit(int $maxWidth, int $maxHeight, bool $upscale = false): self;
+    public function resizeToFit(
+        int $maxWidth,
+        int $maxHeight,
+        bool $upscale = false
+    ): self;
 
     /**
      * Resize to fill dimensions
@@ -207,7 +239,11 @@ interface ImageInterface
      * @param bool $upscale Allow upscaling
      * @return self
      */
-    public function resizeToFill(int $width, int $height, bool $upscale = false): self;
+    public function resizeToFill(
+        int $width,
+        int $height,
+        bool $upscale = false
+    ): self;
 
     /**
      * Scale image by ratio
@@ -216,7 +252,10 @@ interface ImageInterface
      * @param bool $upscale Whether to allow upscaling
      * @return self
      */
-    public function scale(float $ratio, bool $upscale = false): self;
+    public function scale(
+        float $ratio,
+        bool $upscale = false
+    ): self;
 
     /**
      * Crop image
@@ -227,7 +266,12 @@ interface ImageInterface
      * @param int $height Crop height
      * @return self
      */
-    public function crop(int $x, int $y, int $width, int $height): self;
+    public function crop(
+        int $x,
+        int $y,
+        int $width,
+        int $height
+    ): self;
 
     /**
      * Fit image to dimensions
@@ -237,7 +281,11 @@ interface ImageInterface
      * @param bool $upscale Allow upscaling
      * @return self
      */
-    public function fit(int $width, int $height, bool $upscale = false): self;
+    public function fit(
+        int $width,
+        int $height,
+        bool $upscale = false
+    ): self;
 
     /**
      * Rotate image
@@ -246,7 +294,10 @@ interface ImageInterface
      * @param string $backgroundColor Background color
      * @return self
      */
-    public function rotate(float $angle, string $backgroundColor = 'transparent'): self;
+    public function rotate(
+        float $angle,
+        string $backgroundColor = 'transparent'
+    ): self;
 
     /**
      * Flip image
@@ -281,7 +332,7 @@ interface ImageInterface
     /**
      * Apply sharpen filter
      *
-     * @param int $amount Sharpen intensity
+     * @param int $amount Sharpen intensity (0..100)
      * @return self
      */
     public function sharpen(int $amount = 1): self;
@@ -289,7 +340,7 @@ interface ImageInterface
     /**
      * Adjust brightness
      *
-     * @param int $level Brightness level
+     * @param int $level Brightness level (-100..100, positive values brighten)
      * @return self
      */
     public function brightness(int $level): self;
@@ -297,7 +348,7 @@ interface ImageInterface
     /**
      * Adjust contrast
      *
-     * @param int $level Contrast level
+     * @param int $level Contrast level (-100..100, positive values increase contrast)
      * @return self
      */
     public function contrast(int $level): self;
@@ -318,7 +369,11 @@ interface ImageInterface
      * @param int $blue Blue component
      * @return self
      */
-    public function colorize(int $red, int $green, int $blue): self;
+    public function colorize(
+        int $red,
+        int $green,
+        int $blue
+    ): self;
 
     /**
      * Convert to greyscale
@@ -352,13 +407,18 @@ interface ImageInterface
     /**
      * Add watermark
      *
-     * @param mixed $watermark Image path or resource
+     * @param string|\GdImage|\Imagick $watermark Image path or driver image
      * @param string $position Watermark position
      * @param int $offsetX Horizontal offset
      * @param int $offsetY Vertical offset
      * @return self
      */
-    public function watermark($watermark, string $position = 'bottom-right', int $offsetX = 10, int $offsetY = 10): self;
+    public function watermark(
+        $watermark,
+        string $position = 'bottom-right',
+        int $offsetX = 10,
+        int $offsetY = 10
+    ): self;
 
     /**
      * Remove EXIF data

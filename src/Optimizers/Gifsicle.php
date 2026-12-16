@@ -9,38 +9,28 @@ class Gifsicle
 {
     /**
      * Path to gifsicle executable
-     *
-     * @var string
      */
-    private $binaryPath;
+    private string $binaryPath = '';
 
     /**
      * File path
-     *
-     * @var string
      */
-    private $path;
+    private string $path = '';
 
     /**
      * Lossy
-     *
-     * @var int
      */
-    private $lossy = 0;
+    private int $lossy = 0;
 
     /**
      * Temporary directory
-     *
-     * @var string
      */
-    private $frameTempDir;
+    private ?string $frameTempDir = null;
 
     /**
      * Output path
-     *
-     * @var string
      */
-    private $outputPath;
+    private string $outputPath = '';
 
     /**
      * Constructor
@@ -118,12 +108,12 @@ class Gifsicle
     /**
      * Set a lossy value
      *
-     * @param string $value Lossy value
+     * @param int $value Lossy value
      * @return self
      */
     public function setLossy(int $value): self
     {
-        $this->lossy = $value;
+        $this->lossy = max(0, $value);
         return $this;
     }
 
@@ -176,7 +166,11 @@ class Gifsicle
         $output = [];
         $returnVar = null;
 
-        exec("which $binaryPath 2>/dev/null", $output, $returnVar);
+        exec(
+            'which ' . escapeshellarg($binaryPath) . ' 2>/dev/null',
+            $output,
+            $returnVar
+        );
 
         return $returnVar === 0 && !empty($output);
     }
@@ -188,7 +182,9 @@ class Gifsicle
      */
     public function isInstalled(): bool
     {
-        $command = escapeshellcmd($this->binaryPath) . ' --version 2>&1';
+        $command = escapeshellarg($this->binaryPath) .
+            ' --version 2>&1';
+
         $output = [];
         $returnVar = null;
 
@@ -233,16 +229,22 @@ class Gifsicle
      * Optimize GIF file
      *
      * @param string|null $inputFile Path to source file
-     * @param string $outputFile Path for saving optimized file
+     * @param string|null $outputFile Path for saving optimized file
      * @param array $options Optimization options
      * @return bool Operation success
-     * @throws InvalidArgumentException If input file doesn't exist
+     * @throws InvalidArgumentException If input file doesn't exist or output file is empty
      */
     public function optimize(
         ?string $inputFile = null,
-        string $outputFile,
+        ?string $outputFile = null,
         array $options = []
     ): bool {
+        if ($outputFile === null || $outputFile === '') {
+            throw new InvalidArgumentException(
+                'Output file path is required'
+            );
+        }
+
         $defaultOptions = [
             'optimizationLevel' => 3,
             'colors' => null,
@@ -284,62 +286,73 @@ class Gifsicle
         array $options
     ): string {
         $command = [
-            escapeshellcmd($this->binaryPath),
+            escapeshellarg($this->binaryPath),
         ];
 
-        if ($options['optimizationLevel'] >= 1 && $options['optimizationLevel'] <= 3) {
-            $command[] = '-O' . (int)$options['optimizationLevel'];
+        $optimizationLevel = (int)($options['optimizationLevel'] ?? 0);
+
+        if ($optimizationLevel >= 1 && $optimizationLevel <= 3) {
+            $command[] = '-O' . $optimizationLevel;
         }
 
         if (isset($options['colors']) && is_numeric($options['colors'])) {
-            $command[] = '--colors=' . (int)$options['colors'];
+            $command[] = '--colors=' . max(2, (int)$options['colors']);
         }
 
-        if (isset($options['lossy']) && is_numeric($options['lossy'])) {
+        if (
+            isset($options['lossy']) &&
+            is_numeric($options['lossy']) &&
+            (int)$options['lossy'] > 0
+        ) {
             $command[] = '--lossy=' . (int)$options['lossy'];
         }
 
-        if (isset($options['no-comments'])) {
+        if (!empty($options['no-comments'])) {
             $command[] = '--no-comments';
         }
 
-        if (isset($options['no-extensions'])) {
+        if (!empty($options['no-extensions'])) {
             $command[] = '--no-extensions';
         }
 
-        if (isset($options['no-warnings'])) {
+        if (!empty($options['no-warnings'])) {
             $command[] = '--no-warnings';
         }
 
-        if (isset($options['careful'])) {
+        if (!empty($options['careful'])) {
             $command[] = '--careful';
         }
 
-        if (isset($options['resize'])) {
-            $command[] = '--resize=' . escapeshellarg($options['resize']);
+        if (!empty($options['resize'])) {
+            $command[] = '--resize=' .
+                escapeshellarg($options['resize']);
         }
 
-        if (isset($options['scale'])) {
-            $command[] = '--scale=' . escapeshellarg($options['scale']);
+        if (!empty($options['scale'])) {
+            $command[] = '--scale=' .
+                escapeshellarg($options['scale']);
         }
 
-        if (isset($options['delay'])) {
-            $command[] = '--delay=' . (int)$options['delay'];
+        if (!empty($options['delay'])) {
+            $command[] = '--delay=' .
+                (int)$options['delay'];
         }
 
         if (isset($options['loopcount'])) {
-            $command[] = '--loopcount=' . (int)$options['loopcount'];
+            $command[] = '--loopcount=' .
+                (int)$options['loopcount'];
         }
 
-        if ($options['no-background']) {
+        if (!empty($options['no-background'])) {
             $command[] = '--no-background';
         }
 
-        if (isset($options['transparent'])) {
-            $command[] = '--transparent=' . escapeshellarg($options['transparent']);
+        if (!empty($options['transparent'])) {
+            $command[] = '--transparent=' .
+                escapeshellarg($options['transparent']);
         }
 
-        if ($options['preserveTransparency']) {
+        if (!empty($options['preserveTransparency'])) {
             $command[] = '--preserve-transparency';
         }
 
@@ -358,9 +371,11 @@ class Gifsicle
                             if ($optionKey === 'delay') {
                                 $mergeWithOptions .= ' --delay=' . (int)$optionValue;
                             } elseif ($optionKey === 'disposal') {
-                                $mergeWithOptions .= ' --disposal=' . escapeshellarg($optionValue);
+                                $mergeWithOptions .= ' --disposal=' .
+                                    escapeshellarg($optionValue);
                             } elseif ($optionKey === 'position') {
-                                $mergeWithOptions .= ' --position=' . escapeshellarg($optionValue);
+                                $mergeWithOptions .= ' --position=' .
+                                    escapeshellarg($optionValue);
                             }
                         }
 
@@ -393,10 +408,12 @@ class Gifsicle
     public function getInfo(string $inputFile): array
     {
         if (!file_exists($inputFile)) {
-            throw new InvalidArgumentException("File doesn't exist: $inputFile");
+            throw new InvalidArgumentException(
+                "File doesn't exist: $inputFile"
+            );
         }
 
-        $command = escapeshellcmd($this->binaryPath) . ' --info ' .
+        $command = escapeshellarg($this->binaryPath) . ' --info ' .
             escapeshellarg($inputFile) . ' 2>&1';
 
         $output = [];
@@ -478,14 +495,18 @@ class Gifsicle
         int $delay
     ): bool {
         if (!file_exists($inputFile)) {
-            throw new InvalidArgumentException("Input file doesn't exist: $inputFile");
+            throw new InvalidArgumentException(
+                "Input file doesn't exist: $inputFile"
+            );
         }
 
         if ($delay < 0) {
-            throw new InvalidArgumentException("Delay cannot be negative");
+            throw new InvalidArgumentException(
+                "Delay cannot be negative"
+            );
         }
 
-        $command = escapeshellcmd($this->binaryPath) .
+        $command = escapeshellarg($this->binaryPath) .
             ' --delay=' . (int)$delay .
             ' --output=' . escapeshellarg($outputFile) .
             ' ' . escapeshellarg($inputFile) .
@@ -523,13 +544,22 @@ class Gifsicle
             'preserveTransparency' => false,
         ];
 
-        $colorQuality =  (int)($maxColors * ($quality ?? $quality)) / 100;
-        $options['colors'] = $colorQuality;
+        $options['colors'] = max(
+            2,
+            min(
+                $maxColors,
+                (int) round($maxColors * ($quality / 100) ** 2)
+            )
+        );
         $options['lossy'] = $this->getLossy() > 0
             ? $this->getLossy()
-            : 100 - $quality;
+            : ($quality >= 100 ? null : 100 - $quality);
 
-        return $this->optimize($inputFile, $outputFile, $options);
+        return $this->optimize(
+            $inputFile,
+            $outputFile,
+            $options
+        );
     }
 
     /**
@@ -554,7 +584,9 @@ class Gifsicle
     public function extractFrames(string $inputFile): array
     {
         if (!file_exists($inputFile)) {
-            throw new InvalidArgumentException("Input file doesn't exist: $inputFile");
+            throw new InvalidArgumentException(
+                "Input file doesn't exist: $inputFile"
+            );
         }
 
         $tempDir = $this->getFrameTempDir();
@@ -567,19 +599,22 @@ class Gifsicle
         $absoluteInputFile = realpath($inputFile);
         $currentDir = getcwd();
 
-        chdir($tempDir);
+        try {
+            chdir($tempDir);
 
-        $command = escapeshellcmd($this->binaryPath) .
-            ' --unoptimize' .
-            ' --explode' .
-            ' ' . escapeshellarg($absoluteInputFile) .
-            ' 2>&1';
+            $command = escapeshellarg($this->binaryPath) .
+                ' --unoptimize' .
+                ' --explode' .
+                ' ' . escapeshellarg($absoluteInputFile) .
+                ' 2>&1';
 
-        $output = [];
-        $returnVar = null;
+            $output = [];
+            $returnVar = null;
 
-        exec($command, $output, $returnVar);
-        chdir($currentDir);
+            exec($command, $output, $returnVar);
+        } finally {
+            chdir($currentDir);
+        }
 
         $extractedFrames = [];
 
@@ -591,6 +626,7 @@ class Gifsicle
                     $extractedFrames[] = $tempDir . '/' . $entry;
                 }
             }
+
             closedir($handle);
         }
 

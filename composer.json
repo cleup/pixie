@@ -1,14 +1,21 @@
 {
     "name": "cleup/pixie",
     "version": "1.0.8",
-    "description": "An excellent library for working with images in PHP.",
+    "description": "Unified API for image editing, transformation, and optimization in PHP. Supports resizing, cropping, filters, watermarks, and GIF animation",
     "keywords": [
         "pixie",
         "crop",
         "resize",
         "image",
+        "animation",
         "php",
-        "scale"
+        "scale",
+        "png",
+        "webp",
+        "jpeg",
+        "jpg",
+        "gif",
+        "bmp"
     ],
     "type": "library",
     "license": "MIT",

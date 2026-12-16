@@ -4,6 +4,9 @@ namespace Cleup\Pixie\Drivers\GD;
 
 use Cleup\Pixie\Driver;
 use Cleup\Pixie\Exceptions\ImageException;
+use Cleup\Pixie\Optimizers\NativeGifOptimizer;
+use Cleup\Pixie\Formats\AnimatedGif;
+use Cleup\Pixie\Formats\AnimatedWebp;
 use GdImage;
 
 class GDDriver extends Driver
@@ -24,6 +27,21 @@ class GDDriver extends Driver
     private array $gif = [];
 
     /**
+     * @var bool Whether frames were modified by an image operation
+     */
+    private bool $gifModified = false;
+
+    /**
+     * @var bool Whether all frames have been composited
+     */
+    private bool $gifComposited = false;
+
+    /**
+     * @var array{source: string} Animated WEBP source metadata
+     */
+    private array $webp = [];
+
+    /**
      * {@inheritdoc}
      */
     public function loadFromPath(string $path): void
@@ -32,6 +50,8 @@ class GDDriver extends Driver
             throw ImageException::fileNotFound($path);
         }
 
+        $this->resetState();
+
         $mimeType = $this->getMimeTypeFromFile($path);
         $extension = $this->getExtensionFromMimeType($mimeType);
 
@@ -39,19 +59,35 @@ class GDDriver extends Driver
         $this->setMimeType($mimeType);
         $this->setExtension($extension);
 
-        // Для WEBP файлов сначала проверяем, не анимированный ли он
-        if ($extension === 'webp') {
-            if ($this->isAnimatedWebp($path)) {
-                throw new ImageException(
-                    'Animated WEBP files are not supported by GD driver'
-                );
-            }
+        $sourceBytes = null;
+
+        if ($extension === 'webp' || $extension === 'gif') {
+            $sourceBytes = (string) file_get_contents($path);
+        }
+
+        if (
+            $extension === 'webp' &&
+            $this->isAnimatedWebp($sourceBytes)
+        ) {
+            $this->loadAnimatedWebp($sourceBytes);
+            return;
         }
 
         $imageResource = null;
 
         switch ($extension) {
             case 'gif':
+                $gifBytes = $sourceBytes ?? '';
+                $parsedGif = AnimatedGif::parse($gifBytes);
+
+                if (
+                    $parsedGif !== null &&
+                    count($parsedGif['frames']) > 1
+                ) {
+                    $this->loadAnimatedGif($parsedGif, $gifBytes);
+                    return;
+                }
+
                 $imageResource = imagecreatefromgif($path);
                 break;
             case 'jpeg':
@@ -83,6 +119,10 @@ class GDDriver extends Driver
 
         $this->image = $imageResource;
 
+        if ($extension === 'gif' && $sourceBytes !== null) {
+            $this->gif = ['source' => $sourceBytes];
+        }
+
         $this->setWidth(
             imagesx($this->image)
         );
@@ -95,61 +135,543 @@ class GDDriver extends Driver
     }
 
     /**
-     * Check if WEBP file is animated
-     * 
-     * @param string $path Path to WEBP file
-     * @return bool
+     * Reset per-load state so an instance can be reused for another image
      */
-    private function isAnimatedWebp(string $path): bool
+    private function resetState(): void
     {
-        $contents = file_get_contents($path);
-        if (!$contents) {
-            return false;
-        }
-
-        // Check for animated WEBP format
-        // Animated WEBP has 'ANIM' chunk
-        $pattern = '/ANIM|ANMF/';
-        return preg_match($pattern, $contents) === 1;
+        $this->image = null;
+        $this->frames = [];
+        $this->gif = [];
+        $this->webp = [];
+        $this->gifModified = false;
+        $this->gifComposited = false;
+        $this->setIsAnimated(false);
+        $this->setPath('');
+        $this->setWidth(0);
+        $this->setHeight(0);
+        $this->setMimeType('');
+        $this->setExtension('');
     }
 
     /**
-     * Load all GIF frames
-     * 
-     * @param string $path GIF file path
+     * Store animated GIF metadata.
+     *
+     * @param array $parsed Parsed GIF structure from AnimatedGif::parse()
+     * @param string $sourceBytes Original GIF binary data
      */
-    private function loadGifFrames(string $path): void
+    private function loadAnimatedGif(
+        array $parsed,
+        string $sourceBytes
+    ): void {
+        $this->frames = [];
+        $this->gif = [
+            'delays' => [],
+            'rects' => [],
+            'frames' => [],
+            'globalColorTable' => $parsed['globalColorTable'],
+            'source' => $sourceBytes,
+            'loop' => $parsed['loop'],
+        ];
+        $this->gifModified = false;
+        $this->gifComposited = false;
+
+        foreach ($parsed['frames'] as $frame) {
+            $this->gif['delays'][] = $frame['delay'];
+            $this->gif['frames'][] = $frame;
+            $this->gif['rects'][] = [
+                'left' => $frame['left'],
+                'top' => $frame['top'],
+                'width' => $frame['width'],
+                'height' => $frame['height'],
+                'disposal' => $frame['disposal'],
+            ];
+        }
+
+        $this->setWidth($parsed['width']);
+        $this->setHeight($parsed['height']);
+        $this->setIsAnimated(true);
+
+        $this->compositeGifFrames(1);
+    }
+
+    /**
+     * Load an animated WEBP and composite its frames.
+     *
+     * @param string $sourceBytes Original WEBP binary data
+     */
+    private function loadAnimatedWebp(string $sourceBytes): void
     {
-        if (!$this->getGifsicle()) {
+        $parsed = AnimatedWebp::parse($sourceBytes);
+
+        if ($parsed === null) {
+            throw ImageException::invalidImage(
+                $this->getPath()
+            );
+        }
+
+        $this->frames = [];
+        $this->webp = ['source' => $sourceBytes];
+        $this->gif = [
+            'delays' => [],
+            'rects' => [],
+            'frames' => [],
+            'globalColorTable' => null,
+            'source' => null,
+            'loop' => $parsed['loop'],
+        ];
+        $this->gifModified = false;
+        $this->gifComposited = true;
+
+        $width = $parsed['width'];
+        $height = $parsed['height'];
+        $canvas = $this->createTransparentCanvas($width, $height);
+
+        foreach ($parsed['frames'] as $frame) {
+            $frameImage = AnimatedWebp::decodeFrame($frame);
+
+            if ($frameImage === null) {
+                continue;
+            }
+
+            $this->gif['delays'][] = $frame['delay'];
+
+            if ($frame['blending'] === 1) {
+                imagealphablending($canvas, false);
+                imagefilledrectangle(
+                    $canvas,
+                    $frame['left'],
+                    $frame['top'],
+                    $frame['left'] + $frame['width'] - 1,
+                    $frame['top'] + $frame['height'] - 1,
+                    imagecolorallocatealpha($canvas, 0, 0, 0, 127)
+                );
+            } else {
+                imagealphablending($canvas, true);
+            }
+
+            imagecopy(
+                $canvas,
+                $frameImage,
+                $frame['left'],
+                $frame['top'],
+                0,
+                0,
+                $frame['width'],
+                $frame['height']
+            );
+            imagealphablending($canvas, true);
+            if (PHP_VERSION_ID < 80500) {
+                call_user_func('imagedestroy', $frameImage);
+            }
+
+            $this->frames[] = $this->snapshotFrame($canvas);
+
+            if ($frame['disposal'] === 1) {
+                imagealphablending($canvas, false);
+                imagefilledrectangle(
+                    $canvas,
+                    $frame['left'],
+                    $frame['top'],
+                    $frame['left'] + $frame['width'] - 1,
+                    $frame['top'] + $frame['height'] - 1,
+                    imagecolorallocatealpha($canvas, 0, 0, 0, 127)
+                );
+                imagealphablending($canvas, true);
+            }
+        }
+
+        if (PHP_VERSION_ID < 80500) {
+            call_user_func('imagedestroy', $canvas);
+        }
+
+        if (empty($this->frames)) {
+            throw ImageException::invalidImage(
+                $this->getPath()
+            );
+        }
+
+        $this->image = $this->frames[0];
+        $this->setWidth($width);
+        $this->setHeight($height);
+        $this->setIsAnimated(true);
+    }
+
+    /**
+     * Composite stored raw frames onto the canvas respecting
+     * disposal methods, producing full-canvas snapshots.
+     *
+     * @param int $limit Maximum number of frames to composite
+     */
+    private function compositeGifFrames(int $limit = PHP_INT_MAX): void
+    {
+        $width = $this->getWidth();
+        $height = $this->getHeight();
+
+        if ($width < 1 || $height < 1 || empty($this->gif['frames'])) {
             return;
         }
 
-        try {
-            $tempFile = $this->createTempFilePath();
+        $canvas = $this->createTransparentCanvas($width, $height);
+        $this->frames = [];
 
-            $this->gif = $this
-                ->getGifsicle()
-                ->getInfo($path);
-
-            copy($path, $tempFile);
-
-            $this->getGifsicle()->setPath($tempFile);
-
-            $frameFiles = $this
-                ->getGifsicle()
-                ->extractFrames($tempFile);
-
-            foreach ($frameFiles as $frameFile) {
-                $frame = imagecreatefromgif($frameFile);
-                if ($frame) {
-                    $this->frames[] = $frame;
-                }
-                @unlink($frameFile);
+        foreach ($this->gif['frames'] as $i => $frame) {
+            if ($i >= $limit) {
+                break;
             }
 
-            @unlink($tempFile);
-        } catch (\Exception $e) {
+            $this->frames[] = $this->drawRawFrame(
+                $canvas,
+                $frame,
+                $this->gif['rects'][$i]
+            );
         }
+
+        if (PHP_VERSION_ID < 80500) {
+            call_user_func('imagedestroy', $canvas);
+        }
+
+        if (!empty($this->frames)) {
+            $this->image = $this->frames[0];
+        }
+
+        $this->gifComposited = $limit >= count($this->gif['frames']);
+    }
+
+    /**
+     * Create a fully transparent truecolor canvas
+     *
+     * @param int $width Canvas width
+     * @param int $height Canvas height
+     * @return GdImage
+     */
+    private function createTransparentCanvas(
+        int $width,
+        int $height
+    ): GdImage {
+        $canvas = imagecreatetruecolor($width, $height);
+
+        imagealphablending($canvas, false);
+        imagesavealpha($canvas, true);
+        imagefill(
+            $canvas,
+            0,
+            0,
+            imagecolorallocatealpha($canvas, 0, 0, 0, 127)
+        );
+        imagealphablending($canvas, true);
+
+        return $canvas;
+    }
+
+    /**
+     * Draw a raw GIF frame onto the canvas, snapshot the displayed
+     * result and apply the frame disposal to the canvas afterwards.
+     *
+     * @param GdImage $canvas Compositing canvas
+     * @param array $rawFrame Raw frame from AnimatedGif::parse()
+     * @param array $rect Frame rectangle with disposal method
+     * @return GdImage Full-canvas snapshot of the displayed frame
+     */
+    private function drawRawFrame(
+        GdImage $canvas,
+        array $rawFrame,
+        array $rect
+    ): GdImage {
+        $restore = $rect['disposal'] === 3
+            ? $this->snapshotFrame($canvas)
+            : null;
+
+        $frameImage = AnimatedGif::decodeFrame(
+            $rawFrame,
+            $this->gif['globalColorTable']
+        );
+
+        if ($frameImage !== null) {
+            imagecopy(
+                $canvas,
+                $frameImage,
+                $rect['left'],
+                $rect['top'],
+                0,
+                0,
+                $rect['width'],
+                $rect['height']
+            );
+
+            if (PHP_VERSION_ID < 80500) {
+                call_user_func('imagedestroy', $frameImage);
+            }
+        }
+
+        $snapshot = $this->snapshotFrame($canvas);
+
+        if ($rect['disposal'] === 2) {
+            imagealphablending($canvas, false);
+            imagefilledrectangle(
+                $canvas,
+                $rect['left'],
+                $rect['top'],
+                $rect['left'] + $rect['width'] - 1,
+                $rect['top'] + $rect['height'] - 1,
+                imagecolorallocatealpha($canvas, 0, 0, 0, 127)
+            );
+            imagealphablending($canvas, true);
+        } elseif ($rect['disposal'] === 3 && $restore !== null) {
+            imagealphablending($canvas, false);
+            imagecopy(
+                $canvas,
+                $restore,
+                0,
+                0,
+                0,
+                0,
+                imagesx($canvas),
+                imagesy($canvas)
+            );
+
+            imagealphablending($canvas, true);
+
+            if (PHP_VERSION_ID < 80500) {
+                call_user_func('imagedestroy', $restore);
+            }
+        }
+
+        return $snapshot;
+    }
+
+    /**
+     * Copy a frame including its alpha channel
+     *
+     * @param GdImage $source Source image
+     * @return GdImage
+     */
+    private function snapshotFrame(GdImage $source): GdImage
+    {
+        $width = imagesx($source);
+        $height = imagesy($source);
+        $snapshot = imagecreatetruecolor($width, $height);
+
+        imagealphablending($snapshot, false);
+        imagesavealpha($snapshot, true);
+
+        imagefill(
+            $snapshot,
+            0,
+            0,
+            imagecolorallocatealpha($snapshot, 0, 0, 0, 127)
+        );
+
+        imagealphablending($snapshot, true);
+
+        imagecopy(
+            $snapshot,
+            $source,
+            0,
+            0,
+            0,
+            0,
+            $width,
+            $height
+        );
+
+        return $snapshot;
+    }
+
+    /**
+     * Encode current frames into animated WEBP data.
+     *
+     * @param int|null $quality Quality level
+     * @return string
+     */
+    private function encodeAnimatedWebp(?int $quality): string
+    {
+        if (
+            $this->isAnimated() &&
+            !$this->gifComposited &&
+            !empty($this->gif['frames'])
+        ) {
+            $this->compositeGifFrames();
+        }
+
+        $frames = $this->frames;
+
+        if (
+            empty($frames) &&
+            $this->image instanceof GdImage
+        ) {
+            $frames = [$this->image];
+        }
+
+        if (empty($frames)) {
+            return '';
+        }
+
+        $delays = $this->gif['delays'] ?? [];
+
+        return AnimatedWebp::encode(
+            $frames,
+            $delays,
+            $this->gif['loop'] ?? null,
+            $this->getWidth(),
+            $this->getHeight(),
+            $this->normalizeQuality($quality, 'webp')
+        );
+    }
+
+    /**
+     * Encode current frames into optimized animated GIF data.
+     *
+     * @param int|null $quality Quality level
+     * @return string
+     */
+    private function encodeAnimatedGif(?int $quality): string
+    {
+        if (
+            $quality === null &&
+            !$this->gifModified &&
+            !empty($this->gif['source'])
+        ) {
+            return $this->gif['source'];
+        }
+
+        $useRaw = !$this->gifModified && !empty($this->gif['frames']);
+        $total = $useRaw
+            ? count($this->gif['frames'])
+            : count($this->frames);
+
+        if ($total === 0) {
+            return '';
+        }
+
+        $width = $this->getWidth();
+        $height = $this->getHeight();
+
+        if ($width < 1 || $height < 1) {
+            return '';
+        }
+
+        $colors = $this->calculateRealColors($quality);
+        $compositing = $useRaw
+            ? $this->createTransparentCanvas($width, $height)
+            : null;
+        $snapshots = [];
+        $delays = [];
+
+        for ($i = 0; $i < $total; $i++) {
+            if ($useRaw) {
+                $snapshots[] = $this->drawRawFrame(
+                    $compositing,
+                    $this->gif['frames'][$i],
+                    $this->gif['rects'][$i]
+                );
+            } else {
+                $current = $this->frames[$i] ?? null;
+
+                if (!$current instanceof GdImage) {
+                    continue;
+                }
+
+                $snapshots[] = $current;
+            }
+
+            $delays[] = $this->gif['delays'][$i] ?? 0;
+        }
+
+        if ($compositing !== null) {
+            if (PHP_VERSION_ID < 80500) {
+                call_user_func('imagedestroy', $compositing);
+            }
+        }
+
+        return (new NativeGifOptimizer())->encodeFrames(
+            $snapshots,
+            $delays,
+            $this->gif['loop'] ?? null,
+            $width,
+            $height,
+            $colors
+        );
+    }
+
+    /**
+     * Save an animated GIF.
+     *
+     * @param string $path Output file path
+     * @param int|null $quality Quality level
+     * @return bool
+     */
+    private function saveAnimatedGif(
+        string $path,
+        ?int $quality = null
+    ): bool {
+        $data = $this->encodeAnimatedGif($quality);
+
+        if ($data === '') {
+            return false;
+        }
+
+        if (
+            $this->isEnabledGifsicle() &&
+            $this->isAvailableGifsicle()
+        ) {
+            $data = $this->optimizeGifData($data, $quality) ?? $data;
+        }
+
+        return $this->writeGifData($path, $data);
+    }
+
+    /**
+     * Run gifsicle optimization over GIF binary data
+     *
+     * @param string $data GIF binary data
+     * @param int|null $quality Quality level
+     * @return string|null Optimized data or null on failure
+     */
+    private function optimizeGifData(
+        string $data,
+        ?int $quality
+    ): ?string {
+        $tempIn = $this->createTempFilePath();
+        file_put_contents($tempIn, $data);
+        $tempOut = $tempIn . '.opt';
+
+        try {
+            $optimized = $this->getGifsicle()->optimizeWithQuality(
+                $tempIn,
+                $tempOut,
+                $this->normalizeQuality($quality, 'gif')
+            );
+
+            if ($optimized && is_file($tempOut) && filesize($tempOut) > 0) {
+                return (string) file_get_contents($tempOut);
+            }
+        } catch (\Exception $e) {
+        } finally {
+            @unlink($tempIn);
+            @unlink($tempOut);
+        }
+
+        return null;
+    }
+
+    /**
+     * Write GIF binary data to file, creating the directory if needed
+     *
+     * @param string $path Output file path
+     * @param string $data GIF binary data
+     * @return bool
+     */
+    private function writeGifData(
+        string $path,
+        string $data
+    ): bool {
+        $dir = dirname($path);
+
+        if (!is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+
+        return file_put_contents($path, $data) !== false;
     }
 
     /**
@@ -159,7 +681,14 @@ class GDDriver extends Driver
     {
         $tempFile = $this->createTempFilePath();
         file_put_contents($tempFile, $data);
-        $this->loadFromPath($tempFile);
+
+        try {
+            $this->loadFromPath($tempFile);
+
+            $this->setPath('');
+        } finally {
+            @unlink($tempFile);
+        }
     }
 
     /**
@@ -170,108 +699,58 @@ class GDDriver extends Driver
         ?int $quality = null,
         ?string $format = null
     ): bool {
-        $format = strtolower($format ?: $this->getExtension());
+        if (!$this->image instanceof GdImage) {
+            throw $this->getPath() === ''
+                ? ImageException::invalidInput()
+                : ImageException::invalidImage($this->getPath());
+        }
 
-        // Create directory if doesn't exist
+        $format = $this->resolveOutputFormat(
+            $format,
+            $path,
+            $this->getExtension()
+        );
+
         $dir = dirname($path);
 
         if (!is_dir($dir)) {
             mkdir($dir, 0755, true);
         }
 
-        // Special handling for animated GIF with gifsicle
-        if (
-            $format === 'gif' &&
-            $this->isEnabledGifsicle() &&
-            $this->getGifsicle()
-        ) {
-            if (empty($this->gif))
-                $this->loadGifFrames(
-                    $this->getPath()
-                );
+        if ($format === 'webp' && $this->isAnimated()) {
+            if (
+                $quality === null &&
+                !$this->gifModified &&
+                !empty($this->webp['source'])
+            ) {
+                return file_put_contents($path, $this->webp['source']) !== false;
+            }
 
-            return $this->saveWithGifsicle($path, $quality);
+            $data = $this->encodeAnimatedWebp($quality);
+
+            if ($data === '') {
+                throw ImageException::operationFailed('save');
+            }
+
+            return file_put_contents($path, $data) !== false;
         }
 
-        // Normal save for single frame images
+        if ($format === 'gif') {
+            if (
+                $this->isAnimated() &&
+                (!empty($this->gif['frames']) || count($this->frames) > 1)
+            ) {
+                return $this->saveAnimatedGif($path, $quality);
+            }
+
+            return $this->saveOptimizedGifSingle($path, $quality);
+        }
+
         return $this->saveImage(
             $path,
             $quality,
             $format
         );
-    }
-
-    /**
-     * Save animated GIF with Gifsicle
-     * 
-     * @param string $path Output file path
-     * @param int|null $quality Quality level
-     * @return bool
-     */
-    private function saveWithGifsicle(
-        string $path,
-        ?int $quality = null
-    ): bool {
-        if (empty($this->frames)) {
-            return false;
-        }
-
-        try {
-            $tempDir = sys_get_temp_dir() . '/gif-temp-' . uniqid();
-            mkdir($tempDir, 0755, true);
-            $frameFiles = [];
-
-            foreach ($this->frames as $i => $frame) {
-                $frameFile = $tempDir . '/frame_' . sprintf('%03d', $i) . '.gif';
-                imagegif($frame, $frameFile);
-                $frameFiles[] = $frameFile;
-            }
-
-            if (empty($frameFiles)) {
-                return false;
-            }
-
-            $tempOutput = $tempDir . '/output.gif';
-            $framesWithOptions = [];
-
-            if (
-                !empty($this->gif['delays']) &&
-                count($this->gif['delays']) === count($frameFiles)
-            ) {
-                foreach ($frameFiles as $key => $file) {
-                    $framesWithOptions[] = [
-                        'path' => $file,
-                        'delay' => intval(($this->gif['delays'][$key] ?? 0) * 100)
-                    ];
-                }
-            }
-
-            $this->getGifsicle()->optimize(null, $tempOutput, [
-                'optimizationLevel' => 3,
-                'colors' => $this->calculateRealColors($quality),
-                'merge' => !empty($framesWithOptions)
-                    ? $framesWithOptions
-                    : $frameFiles,
-                'loopcount' => $this->gif['loopCount'] ?? null,
-                'careful' => true,
-            ]);
-
-            if (!@copy($tempOutput, $path)) {
-                throw ImageException::directoryNotFound(dirname($path));
-            }
-
-            // Cleanup on error
-            foreach ($frameFiles as $frameFile) {
-                @unlink($frameFile);
-            }
-
-            @unlink($tempOutput);
-            @rmdir($tempDir);
-
-            return true;
-        } catch (\Exception $e) {
-            return $this->saveOptimizedGifSingle($path, $quality);
-        }
     }
 
     /**
@@ -281,35 +760,22 @@ class GDDriver extends Driver
      * @param int|null $quality Quality level
      * @return GdImage Optimized frame
      */
-    private function optimizeFrameWithQuality($frame, ?int $quality)
-    {
-        $width = imagesx($frame);
-        $height = imagesy($frame);
-
-        $optimized = imagecreatetruecolor($width, $height);
-
-        // Preserve transparency
-        imagealphablending($optimized, false);
-        imagesavealpha($optimized, true);
-
-        // Copy frame
-        imagecopy($optimized, $frame, 0, 0, 0, 0, $width, $height);
-
-        // Determine color count based on quality
+    private function optimizeFrameWithQuality(
+        GdImage $frame,
+        ?int $quality
+    ): GdImage {
         $colorCount = $this->calculateRealColors($quality);
 
-        // Convert to palette with optimized color count
-        if (imageistruecolor($optimized)) {
-            imagetruecolortopalette($optimized, true, $colorCount);
-        } else {
-            // Already palette image, reduce colors if needed
-            $currentColors = imagecolorstotal($optimized);
-            if ($currentColors > $colorCount) {
-                imagetruecolortopalette($optimized, true, $colorCount);
+        $trueColor = AnimatedGif::toTrueColor($frame);
+        $palette = AnimatedGif::frameToPalette($trueColor, $colorCount);
+
+        if ($trueColor !== $frame) {
+            if (PHP_VERSION_ID < 80500) {
+                call_user_func('imagedestroy', $trueColor);
             }
         }
 
-        return $optimized;
+        return $palette;
     }
 
     /**
@@ -323,13 +789,36 @@ class GDDriver extends Driver
         string $path,
         ?int $quality = null
     ): bool {
-        // Optimize the image with quality settings
-        $optimized = $this->optimizeFrameWithQuality($this->image, $quality, true);
-        $tempFile = $this->createTempFilePath();
-        imagegif($optimized, $tempFile);
+        if (!$this->image instanceof GdImage) {
+            throw ImageException::invalidImage($this->getPath());
+        }
 
-        // Apply additional optimization with gifsicle
-        if ($this->getGifsicle()) {
+        $useGifsicle = $this->isEnabledGifsicle() &&
+            $this->getGifsicle() !== null;
+
+        if (
+            $quality === null &&
+            !$this->gifModified &&
+            !empty($this->gif['source']) &&
+            !$useGifsicle
+        ) {
+            return $this->writeGifData($path, $this->gif['source']);
+        }
+
+        $optimized = $this->optimizeFrameWithQuality($this->image, $quality);
+        $tempFile = $this->createTempFilePath();
+        $written = imagegif($optimized, $tempFile);
+        if (PHP_VERSION_ID < 80500) {
+            call_user_func('imagedestroy', $optimized);
+        }
+
+        if (!$written) {
+            @unlink($tempFile);
+
+            return false;
+        }
+
+        if ($this->isEnabledGifsicle() && $this->getGifsicle()) {
             $tempOptimized = $tempFile . '_opt.gif';
 
             $options = [
@@ -340,7 +829,13 @@ class GDDriver extends Driver
                 'careful' => true,
             ];
 
-            if ($this->getGifsicle()->optimize($tempFile, $tempOptimized, $options)) {
+            if (
+                $this->getGifsicle()->optimize(
+                    $tempFile,
+                    $tempOptimized,
+                    $options
+                )
+            ) {
                 if (!@copy($tempOptimized, $path)) {
                     throw ImageException::directoryNotFound(dirname($path));
                 }
@@ -349,6 +844,8 @@ class GDDriver extends Driver
                     throw ImageException::directoryNotFound(dirname($path));
                 }
             }
+
+            @unlink($tempOptimized);
         } else {
             if (!@copy($tempFile, $path)) {
                 throw ImageException::directoryNotFound(dirname($path));
@@ -378,17 +875,32 @@ class GDDriver extends Driver
         switch ($format) {
             case 'jpg':
             case 'jpeg':
-                return imagejpeg($this->image, $path, $quality);
+                return imagejpeg(
+                    $this->image,
+                    $path,
+                    $quality
+                );
             case 'png':
                 $compression = $this->getPngQuality($quality);
-                return imagepng($this->image, $path, $compression);
+
+                return imagepng(
+                    $this->image,
+                    $path,
+                    $compression
+                );
             case 'gif':
-                // Save optimized GIF with quality
                 return $this->saveOptimizedGifSingle($path, $quality);
             case 'webp':
-                return imagewebp($this->image, $path, $quality);
+                return imagewebp(
+                    $this->image,
+                    $path,
+                    $quality
+                );
             case 'bmp':
-                return imagebmp($this->image, $path);
+                return imagebmp(
+                    $this->image,
+                    $path
+                );
             default:
                 throw ImageException::unsupportedFormat($format);
         }
@@ -413,27 +925,66 @@ class GDDriver extends Driver
         ?string $format = null,
         ?int $quality = null
     ): string {
-        $format = $format ?: $this->getExtension();
+        if (!$this->image instanceof GdImage) {
+            throw $this->getPath() === ''
+                ? ImageException::invalidInput()
+                : ImageException::invalidImage($this->getPath());
+        }
 
-        if (
-            $format === 'gif' &&
-            $this->isEnabledGifsicle() &&
-            $this->getGifsicle()
-        ) {
-            if (empty($this->gif))
-                $this->loadGifFrames(
-                    $this->getPath()
-                );
+        $format = strtolower($format ?: $this->getExtension());
 
-            if ($this->saveWithGifsicle(
-                $this->getPath(),
-                $quality
-            )) {
-                return $this->getTempFile(
-                    $this->getPath(),
-                    false
-                );
+        if ($format === 'webp' && $this->isAnimated()) {
+            if (
+                $quality === null &&
+                !$this->gifModified &&
+                !empty($this->webp['source'])
+            ) {
+                return $this->webp['source'];
             }
+
+            $data = $this->encodeAnimatedWebp($quality);
+
+            if ($data === '') {
+                throw ImageException::operationFailed('get string');
+            }
+
+            return $data;
+        }
+
+        if ($format === 'gif') {
+            if (
+                $this->isAnimated() &&
+                (!empty($this->gif['frames']) || count($this->frames) > 1)
+            ) {
+                $data = $this->encodeAnimatedGif($quality);
+
+                if (
+                    $data !== '' &&
+                    $this->isEnabledGifsicle() &&
+                    $this->isAvailableGifsicle()
+                ) {
+                    $data = $this->optimizeGifData($data, $quality) ?? $data;
+                }
+
+                if ($data !== '') {
+                    return $data;
+                }
+            }
+
+            $tempFile = $this->createTempFilePath();
+
+            if ($this->saveOptimizedGifSingle($tempFile, $quality)) {
+                return $this->getTempFile($tempFile);
+            }
+
+            $quality = $this->normalizeQuality($quality, $format);
+
+            $this->preserveTransparency();
+
+            ob_start();
+            imagegif($this->image, null);
+
+            return ob_get_clean();
         }
 
         $quality = $this->normalizeQuality(
@@ -456,20 +1007,6 @@ class GDDriver extends Driver
                     null,
                     $this->getPngQuality($quality)
                 );
-                break;
-            case 'gif':
-                $tempFile = $this->createTempFilePath();
-
-                if (
-                    $this->saveOptimizedGifSingle(
-                        $tempFile,
-                        $quality
-                    )
-                ) {
-                    return $this->getTempFile($tempFile);
-                }
-
-                imagegif($this->image, null);
                 break;
             case 'webp':
                 imagewebp($this->image, null, $quality);
@@ -499,40 +1036,41 @@ class GDDriver extends Driver
      */
     private function applyToAllFrames(callable $operation): void
     {
-        if (!$this->image) {
-            throw ImageException::invalidImage(
-                $this->getPath()
-            );
+        if (!$this->image instanceof GdImage) {
+            throw $this->getPath() === ''
+                ? ImageException::invalidInput()
+                : ImageException::invalidImage($this->getPath());
         }
 
         if (
-            $this->getExtension() === 'gif' &&
-            empty($this->gif) &&
-            $this->isEnabledGifsicle() &&
-            $this->getGifsicle()
+            $this->isAnimated() &&
+            !$this->gifComposited &&
+            !empty($this->gif['frames'])
         ) {
-            $this->loadGifFrames(
-                $this->getPath()
-            );
+            $this->compositeGifFrames();
         }
 
-        if (
-            !empty($this->frames) &&
-            is_array($this->frames) &&
-            count($this->frames) > 0
-        ) {
+        $this->gifModified = true;
+
+        if (!empty($this->frames)) {
             foreach ($this->frames as &$frame) {
-                if (
-                    !$frame instanceof \GdImage
-                    && !is_resource($frame)
-                ) {
+                if (!$frame instanceof \GdImage) {
                     continue;
                 }
 
+                $previous = $frame;
                 $operation($frame);
+
+                if ($frame !== $previous) {
+                    if (PHP_VERSION_ID < 80500) {
+                        call_user_func('imagedestroy', $previous);
+                    }
+                }
             }
 
-            if (!empty($this->frames[0])) {
+            unset($frame);
+
+            if ($this->frames[0] instanceof GdImage) {
                 $this->image = $this->frames[0];
 
                 $this->setWidth(
@@ -692,7 +1230,6 @@ class GDDriver extends Driver
             $newHeight = min($newHeight, $frameHeight);
         }
 
-        // Apply resize
         $this->applyResizeToFrame(
             $frame,
             $newWidth,
@@ -701,14 +1238,12 @@ class GDDriver extends Driver
             $upscale
         );
 
-        // Update dimensions after resize
         $frameWidth = imagesx($frame);
         $frameHeight = imagesy($frame);
 
         $x = (int) max(0, ($frameWidth - $width) / 2);
         $y = (int) max(0, ($frameHeight - $height) / 2);
 
-        // Apply crop
         [$newWidth, $newHeight] =  $this->applyCropToFrame(
             $frame,
             $x,
@@ -803,7 +1338,14 @@ class GDDriver extends Driver
             &$newWidth,
             &$newHeight
         ) {
-            $sizes = $this->applyCropToFrame($frame, $x, $y, $width, $height);
+            $sizes = $this->applyCropToFrame(
+                $frame,
+                $x,
+                $y,
+                $width,
+                $height
+            );
+
             $newWidth = $sizes[0];
             $newHeight = $sizes[1];
         });
@@ -820,7 +1362,7 @@ class GDDriver extends Driver
      * @param int $y Start Y coordinate
      * @param int $width Crop width
      * @param int $height Crop height
-     * @return array Новые размеры изображения [width, height]
+     * @return int[] New image dimensions as [width, height]
      */
     private function applyCropToFrame(
         &$frame,
@@ -842,8 +1384,8 @@ class GDDriver extends Driver
             $newWidth = 1;
             $newHeight = 1;
             $newImage = imagecreatetruecolor($newWidth, $newHeight);
-
             $transparent = imagecolorallocatealpha($newImage, 0, 0, 0, 127);
+
             imagefill($newImage, 0, 0, $transparent);
             imagesavealpha($newImage, true);
 
@@ -890,7 +1432,16 @@ class GDDriver extends Driver
             imagesavealpha($newImage, true);
         }
 
-        imagecopy($newImage, $frame, 0, 0, $srcX, $srcY, $newWidth, $newHeight);
+        imagecopy(
+            $newImage,
+            $frame,
+            0,
+            0,
+            $srcX,
+            $srcY,
+            $newWidth,
+            $newHeight
+        );
 
         if ($this->getExtension() === 'gif') {
             imagetruecolortopalette($newImage, true, 256);
@@ -940,13 +1491,22 @@ class GDDriver extends Driver
                 $transparentColor = $background;
             }
 
-            $rotatedResource = imagerotate($frame, $angle, $transparentColor);
-            $rotatedWidth = imagesx($rotatedResource);
-            $rotatedHeight = imagesy($rotatedResource);
+            $rotatedImage = imagerotate($frame, $angle, $transparentColor);
+            $rotatedWidth = imagesx($rotatedImage);
+            $rotatedHeight = imagesy($rotatedImage);
             $offsetX = (int)(($newWidth - $rotatedWidth) / 2);
             $offsetY = (int)(($newHeight - $rotatedHeight) / 2);
 
-            imagecopy($rotated, $rotatedResource, $offsetX, $offsetY, 0, 0, $rotatedWidth, $rotatedHeight);
+            imagecopy(
+                $rotated,
+                $rotatedImage,
+                $offsetX,
+                $offsetY,
+                0,
+                0,
+                $rotatedWidth,
+                $rotatedHeight
+            );
 
             if (strtolower($backgroundColor) === 'transparent') {
                 imagesavealpha($rotated, true);
@@ -1021,9 +1581,17 @@ class GDDriver extends Driver
      */
     public function blur(int $amount = 1): void
     {
-        $this->applyToAllFrames(function (&$frame) use ($amount) {
+        $amount = max(0, $amount);
+
+        $matrix = [
+            [1, 2, 1],
+            [2, 4, 2],
+            [1, 2, 1]
+        ];
+
+        $this->applyToAllFrames(function (&$frame) use ($amount, $matrix) {
             for ($i = 0; $i < $amount; $i++) {
-                imagefilter($frame, IMG_FILTER_GAUSSIAN_BLUR);
+                imageconvolution($frame, $matrix, 16, 0.5);
             }
         });
     }
@@ -1033,8 +1601,9 @@ class GDDriver extends Driver
      */
     public function sharpen(int $amount = 1): void
     {
-        $this->applyToAllFrames(function (&$frame) use ($amount) {
+        $amount = max(0, $amount);
 
+        $this->applyToAllFrames(function (&$frame) use ($amount) {
             $strength = $amount / 10;
 
             $matrix = [
@@ -1061,8 +1630,11 @@ class GDDriver extends Driver
      */
     public function brightness(int $level): void
     {
-        $this->applyToAllFrames(function (&$frame) use ($level) {
-            imagefilter($frame, IMG_FILTER_BRIGHTNESS, $level);
+        $level = max(-100, min(100, $level));
+        $offset = (int) round($level * 2.55);
+
+        $this->applyToAllFrames(function (&$frame) use ($offset) {
+            imagefilter($frame, IMG_FILTER_BRIGHTNESS, $offset);
         });
     }
 
@@ -1071,8 +1643,10 @@ class GDDriver extends Driver
      */
     public function contrast(int $level): void
     {
+        $level = max(-100, min(100, $level));
+
         $this->applyToAllFrames(function (&$frame) use ($level) {
-            imagefilter($frame, IMG_FILTER_CONTRAST, $level);
+            imagefilter($frame, IMG_FILTER_CONTRAST, -$level);
         });
     }
 
@@ -1133,8 +1707,6 @@ class GDDriver extends Driver
             imagesavealpha($temp, true);
             imagecopy($temp, $frame, 0, 0, 0, 0, $width, $height);
 
-            $threshold = 0.8 * 255;
-
             for ($x = 0; $x < $width; $x++) {
                 for ($y = 0; $y < $height; $y++) {
                     $color = imagecolorat($temp, $x, $y);
@@ -1144,23 +1716,15 @@ class GDDriver extends Driver
                     $g = ($color >> 8) & 0xFF;
                     $b = $color & 0xFF;
 
-                    $intensity = ($r + $g + $b) / 3.0;
-                    $sepiaR = min(255, $intensity * 1.07);
-                    $sepiaG = min(255, $intensity * 0.74);
-                    $sepiaB = min(255, $intensity * 0.43);
-
-                    if ($intensity > $threshold) {
-                        $factor = ($intensity - $threshold) / (255 - $threshold);
-                        $sepiaR = $sepiaR * (1 - $factor) + $r * $factor;
-                        $sepiaG = $sepiaG * (1 - $factor) + $g * $factor;
-                        $sepiaB = $sepiaB * (1 - $factor) + $b * $factor;
-                    }
+                    $sepiaR = min(255, (int) round(0.393 * $r + 0.769 * $g + 0.189 * $b));
+                    $sepiaG = min(255, (int) round(0.349 * $r + 0.686 * $g + 0.168 * $b));
+                    $sepiaB = min(255, (int) round(0.272 * $r + 0.534 * $g + 0.131 * $b));
 
                     $newColor = imagecolorallocatealpha(
                         $temp,
-                        (int)$sepiaR,
-                        (int)$sepiaG,
-                        (int)$sepiaB,
+                        $sepiaR,
+                        $sepiaG,
+                        $sepiaB,
                         $a
                     );
 
@@ -1170,7 +1734,6 @@ class GDDriver extends Driver
             }
 
             imagecopy($frame, $temp, 0, 0, 0, 0, $width, $height);
-            imagefilter($frame, IMG_FILTER_BRIGHTNESS, 5);
         });
     }
     /**
@@ -1178,6 +1741,8 @@ class GDDriver extends Driver
      */
     public function pixelate(int $size): void
     {
+        $size = max(1, $size);
+
         $this->applyToAllFrames(function (&$frame) use ($size) {
             imagefilter($frame, IMG_FILTER_PIXELATE, $size, true);
         });
@@ -1186,60 +1751,72 @@ class GDDriver extends Driver
     /**
      * {@inheritdoc}
      */
-    public function watermark($watermark, string $position = 'bottom-right', int $offsetX = 10, int $offsetY = 10): void
-    {
-        // Load watermark once
+    public function watermark(
+        mixed $watermark,
+        string $position = 'bottom-right',
+        int $offsetX = 10,
+        int $offsetY = 10
+    ): void {
         if (is_string($watermark)) {
-            $wmImage = imagecreatefromstring(
-                file_get_contents($watermark)
-            );
-            $wmWidth = imagesx($wmImage);
-            $wmHeight = imagesy($wmImage);
+            $watermarkData = @file_get_contents($watermark);
+
+            if ($watermarkData === false) {
+                throw ImageException::fileNotFound($watermark);
+            }
+
+            $watermarkImage = @imagecreatefromstring($watermarkData);
+
+            if (!$watermarkImage instanceof GdImage) {
+                throw ImageException::invalidImage($watermark);
+            }
+        } elseif ($watermark instanceof GdImage) {
+            $watermarkImage = $watermark;
         } else {
-            $wmImage = $watermark;
-            $wmWidth = imagesx($wmImage);
-            $wmHeight = imagesy($wmImage);
+            throw ImageException::invalidInput();
         }
 
+        $watermarkWidth = imagesx($watermarkImage);
+        $watermarkHeight = imagesy($watermarkImage);
+
         $this->applyToAllFrames(function (&$frame) use (
-            $wmImage,
+            $watermarkImage,
             $position,
             $offsetX,
             $offsetY,
-            $wmWidth,
-            $wmHeight
+            $watermarkWidth,
+            $watermarkHeight
         ) {
             $this->applyWatermarkToFrame(
                 $frame,
-                $wmImage,
+                $watermarkImage,
                 $position,
                 $offsetX,
                 $offsetY,
-                $wmWidth,
-                $wmHeight
+                $watermarkWidth,
+                $watermarkHeight
             );
         });
     }
 
     /**
      * Apply watermark to frame
-     * 
-     * @param GdImage $frame GD image resource
-     * @param GdImage $wmImage Watermark image resource
+     *
+     * @param GdImage $frame Target frame
+     * @param GdImage $watermarkImage Watermark image
      * @param string $position Position
      * @param int $offsetX Horizontal offset
      * @param int $offsetY Vertical offset
-     * @param int $wmWidth Watermark width
-     * @param int $wmHeight Watermark height
+     * @param int $watermarkWidth Watermark width
+     * @param int $watermarkHeight Watermark height
      */
     private function applyWatermarkToFrame(
-        &$frame,
-        $wmImage,
+        GdImage &$frame,
+        GdImage $watermarkImage,
         string $position,
         int $offsetX,
         int $offsetY,
-        int $wmWidth,
-        int $wmHeight
+        int $watermarkWidth,
+        int $watermarkHeight
     ): void {
         $frameWidth = imagesx($frame);
         $frameHeight = imagesy($frame);
@@ -1248,8 +1825,8 @@ class GDDriver extends Driver
             $position,
             $frameWidth,
             $frameHeight,
-            $wmWidth,
-            $wmHeight,
+            $watermarkWidth,
+            $watermarkHeight,
             $offsetX,
             $offsetY
         );
@@ -1257,20 +1834,37 @@ class GDDriver extends Driver
         imagealphablending($frame, true);
         imagecopy(
             $frame,
-            $wmImage,
+            $watermarkImage,
             $x,
             $y,
             0,
             0,
-            $wmWidth,
-            $wmHeight
+            $watermarkWidth,
+            $watermarkHeight
         );
     }
 
     /**
      * {@inheritdoc}
      */
-    public function stripExif(): void {}
+    public function stripExif(): void
+    {
+        if (!$this->image instanceof GdImage) {
+            return;
+        }
+
+        if (in_array($this->getExtension(), ['gif', 'webp'], true)) {
+            if (
+                $this->isAnimated() &&
+                !$this->gifComposited &&
+                !empty($this->gif['frames'])
+            ) {
+                $this->compositeGifFrames();
+            }
+
+            $this->gifModified = true;
+        }
+    }
 
     /**
      * Preserve transparency for PNG and GIF

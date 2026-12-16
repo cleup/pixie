@@ -17,7 +17,7 @@ interface DriverInterface
     /**
      * Set a lossy value
      *
-     * @param string $value Lossy value
+     * @param int $value Lossy value
      * @return self
      */
     public function setGifsicleLossy(int $value): self;
@@ -47,7 +47,7 @@ interface DriverInterface
      * Set custom GIFsicle path
      *
      * @param string $path Path to gifsicle executable
-     * @return bool
+     * @return bool True on success, false when the executable is unusable
      */
     public function setGifsiclePath(string $path): bool;
 
@@ -64,7 +64,7 @@ interface DriverInterface
      * @param bool $enabled Enable or disable upscale mode
      * @return self
      */
-    public function upscale(bool $enabled = true): self;
+    public function upscale(bool $enabled = false): self;
 
     /**
      * Check if upscale is enabled
@@ -167,7 +167,7 @@ interface DriverInterface
     /**
      * Calculate real number of colors based on quality
      *
-     * @param int|null $quality Quality level (0-99)
+     * @param int|null $quality Quality level (0-100)
      * @param int $max Maximum number of colors
      * @return int Number of colors
      */
@@ -267,7 +267,7 @@ interface DriverInterface
     /**
      * Apply sharpen filter
      *
-     * @param int $amount Sharpen intensity
+     * @param int $amount Sharpen intensity (0..100)
      * @return void
      */
     public function sharpen(int $amount = 1): void;
@@ -275,7 +275,7 @@ interface DriverInterface
     /**
      * Adjust brightness
      *
-     * @param int $level Brightness level
+     * @param int $level Brightness level (-100..100, positive values brighten)
      * @return void
      */
     public function brightness(int $level): void;
@@ -283,7 +283,7 @@ interface DriverInterface
     /**
      * Adjust contrast
      *
-     * @param int $level Contrast level
+     * @param int $level Contrast level (-100..100, positive values increase contrast)
      * @return void
      */
     public function contrast(int $level): void;
@@ -299,7 +299,7 @@ interface DriverInterface
     /**
      * Invert colors
      *
-     * @return self
+     * @return void
      */
     public function invert(): void;
 
@@ -342,7 +342,7 @@ interface DriverInterface
     /**
      * Add watermark
      *
-     * @param mixed $watermark Image path or resource
+     * @param string|\GdImage|\Imagick $watermark Image path or driver image
      * @param string $position Watermark position
      * @param int $offsetX Horizontal offset
      * @param int $offsetY Vertical offset
