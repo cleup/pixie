@@ -1581,9 +1581,17 @@ class GDDriver extends Driver
      */
     public function blur(int $amount = 1): void
     {
-        $this->applyToAllFrames(function (&$frame) use ($amount) {
+        $amount = max(0, $amount);
+
+        $matrix = [
+            [1, 2, 1],
+            [2, 4, 2],
+            [1, 2, 1]
+        ];
+
+        $this->applyToAllFrames(function (&$frame) use ($amount, $matrix) {
             for ($i = 0; $i < $amount; $i++) {
-                imagefilter($frame, IMG_FILTER_GAUSSIAN_BLUR);
+                imageconvolution($frame, $matrix, 16, 0.5);
             }
         });
     }
@@ -1593,8 +1601,9 @@ class GDDriver extends Driver
      */
     public function sharpen(int $amount = 1): void
     {
-        $this->applyToAllFrames(function (&$frame) use ($amount) {
+        $amount = max(0, $amount);
 
+        $this->applyToAllFrames(function (&$frame) use ($amount) {
             $strength = $amount / 10;
 
             $matrix = [
@@ -1621,8 +1630,11 @@ class GDDriver extends Driver
      */
     public function brightness(int $level): void
     {
-        $this->applyToAllFrames(function (&$frame) use ($level) {
-            imagefilter($frame, IMG_FILTER_BRIGHTNESS, $level);
+        $level = max(-100, min(100, $level));
+        $offset = (int) round($level * 2.55);
+
+        $this->applyToAllFrames(function (&$frame) use ($offset) {
+            imagefilter($frame, IMG_FILTER_BRIGHTNESS, $offset);
         });
     }
 
@@ -1631,8 +1643,10 @@ class GDDriver extends Driver
      */
     public function contrast(int $level): void
     {
+        $level = max(-100, min(100, $level));
+
         $this->applyToAllFrames(function (&$frame) use ($level) {
-            imagefilter($frame, IMG_FILTER_CONTRAST, $level);
+            imagefilter($frame, IMG_FILTER_CONTRAST, -$level);
         });
     }
 
@@ -1693,8 +1707,6 @@ class GDDriver extends Driver
             imagesavealpha($temp, true);
             imagecopy($temp, $frame, 0, 0, 0, 0, $width, $height);
 
-            $threshold = 0.8 * 255;
-
             for ($x = 0; $x < $width; $x++) {
                 for ($y = 0; $y < $height; $y++) {
                     $color = imagecolorat($temp, $x, $y);
@@ -1704,23 +1716,15 @@ class GDDriver extends Driver
                     $g = ($color >> 8) & 0xFF;
                     $b = $color & 0xFF;
 
-                    $intensity = ($r + $g + $b) / 3.0;
-                    $sepiaR = min(255, $intensity * 1.07);
-                    $sepiaG = min(255, $intensity * 0.74);
-                    $sepiaB = min(255, $intensity * 0.43);
-
-                    if ($intensity > $threshold) {
-                        $factor = ($intensity - $threshold) / (255 - $threshold);
-                        $sepiaR = $sepiaR * (1 - $factor) + $r * $factor;
-                        $sepiaG = $sepiaG * (1 - $factor) + $g * $factor;
-                        $sepiaB = $sepiaB * (1 - $factor) + $b * $factor;
-                    }
+                    $sepiaR = min(255, (int) round(0.393 * $r + 0.769 * $g + 0.189 * $b));
+                    $sepiaG = min(255, (int) round(0.349 * $r + 0.686 * $g + 0.168 * $b));
+                    $sepiaB = min(255, (int) round(0.272 * $r + 0.534 * $g + 0.131 * $b));
 
                     $newColor = imagecolorallocatealpha(
                         $temp,
-                        (int)$sepiaR,
-                        (int)$sepiaG,
-                        (int)$sepiaB,
+                        $sepiaR,
+                        $sepiaG,
+                        $sepiaB,
                         $a
                     );
 
@@ -1730,7 +1734,6 @@ class GDDriver extends Driver
             }
 
             imagecopy($frame, $temp, 0, 0, 0, 0, $width, $height);
-            imagefilter($frame, IMG_FILTER_BRIGHTNESS, 5);
         });
     }
     /**

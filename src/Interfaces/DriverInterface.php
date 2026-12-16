@@ -267,7 +267,7 @@ interface DriverInterface
     /**
      * Apply sharpen filter
      *
-     * @param int $amount Sharpen intensity
+     * @param int $amount Sharpen intensity (0..100)
      * @return void
      */
     public function sharpen(int $amount = 1): void;
@@ -275,7 +275,7 @@ interface DriverInterface
     /**
      * Adjust brightness
      *
-     * @param int $level Brightness level
+     * @param int $level Brightness level (-100..100, positive values brighten)
      * @return void
      */
     public function brightness(int $level): void;
@@ -283,7 +283,7 @@ interface DriverInterface
     /**
      * Adjust contrast
      *
-     * @param int $level Contrast level
+     * @param int $level Contrast level (-100..100, positive values increase contrast)
      * @return void
      */
     public function contrast(int $level): void;

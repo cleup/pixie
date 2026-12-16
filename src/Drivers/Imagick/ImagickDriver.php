@@ -762,8 +762,8 @@ class ImagickDriver extends Driver
 
         $this->resize($newWidth, $newHeight, true, true);
 
-        $x = max(0, (int) round(($newWidth - $width) / 2));
-        $y = max(0, (int) round(($newHeight - $height) / 2));
+        $x = max(0, (int) (($newWidth - $width) / 2));
+        $y = max(0, (int) (($newHeight - $height) / 2));
         $cropWidth = min($width, $newWidth);
         $cropHeight = min($height, $newHeight);
 
@@ -778,32 +778,29 @@ class ImagickDriver extends Driver
         int $height,
         string $position = 'center'
     ): void {
-        $this->ensureImage();
-        $this->image = $this->image->coalesceImages();
+        $this->withCoalesced(function () use ($width, $height, $position) {
+            try {
+                if ($this->isAnimated()) {
+                    foreach ($this->image as $frame) {
+                        $this->resizeFrameCanvas($frame, $width, $height, $position);
+                        $frame->setImagePage($width, $height, 0, 0);
+                    }
+                } else {
+                    $this->resizeFrameCanvas(
+                        $this->image,
+                        $width,
+                        $height,
+                        $position
+                    );
+                    $this->image->setImagePage($width, $height, 0, 0);
+                }
 
-        if ($this->isAnimated() || $this->getExtension() === 'gif') {
-            $this->gifModified = true;
-        }
-
-        try {
-            $this->image->setFirstIterator();
-            do {
-                $this->resizeFrameCanvas(
-                    $this->image,
-                    $width,
-                    $height,
-                    $position
-                );
-
-                $this->image->setImagePage($width, $height, 0, 0);
-            } while ($this->image->nextImage());
-
-            $this->image = $this->image->optimizeImageLayers();
-            $this->setWidth($width);
-            $this->setHeight($height);
-        } catch (\Exception $e) {
-            throw ImageException::operationFailed('resize canvas');
-        }
+                $this->setWidth($width);
+                $this->setHeight($height);
+            } catch (\Exception $e) {
+                throw ImageException::operationFailed('resize canvas');
+            }
+        });
     }
 
 
@@ -923,6 +920,12 @@ class ImagickDriver extends Driver
      */
     public function blur(int $amount = 1): void
     {
+        $amount = max(0, $amount);
+
+        if ($amount === 0) {
+            return;
+        }
+
         $this->ensureImage();
 
         if ($this->isAnimated() || $this->getExtension() === 'gif') {
@@ -944,10 +947,7 @@ class ImagickDriver extends Driver
     private function applyBlurToStaticImage(int $amount): void
     {
         try {
-            $radius = min(10, max(1, $amount));
-            $sigma = min(5, max(0.5, $amount * 0.7));
-
-            $this->image->blurImage($radius, $sigma);
+            $this->image->blurImage(0, 0.7 * sqrt($amount));
         } catch (\Exception $e) {
             throw ImageException::operationFailed('blur');
         }
@@ -965,11 +965,10 @@ class ImagickDriver extends Driver
             $image = $image->coalesceImages();
             $this->gifModified = true;
 
-            foreach ($image as $frame) {
-                $radius = min(5, max(1, $amount));
-                $sigma = min(3, max(0.5, $amount * 0.5));
+            $sigma = 0.7 * sqrt($amount);
 
-                $frame->blurImage($radius, $sigma);
+            foreach ($image as $frame) {
+                $frame->blurImage(0, $sigma);
 
                 $frame->setImagePage(
                     $frame->getImageWidth(),
@@ -1001,14 +1000,23 @@ class ImagickDriver extends Driver
      */
     public function sharpen(int $amount = 1): void
     {
-        $this->withCoalesced(function () use ($amount) {
+        $amount = max(0, $amount);
+        $strength = $amount / 10;
+        $kernel = [
+            -$strength, -$strength, -$strength,
+            -$strength, 8 * $strength + 1, -$strength,
+            -$strength, -$strength, -$strength,
+        ];
+        $channels = Imagick::CHANNEL_RED | Imagick::CHANNEL_GREEN | Imagick::CHANNEL_BLUE;
+
+        $this->withCoalesced(function () use ($kernel, $channels) {
             try {
                 if ($this->isAnimated()) {
                     foreach ($this->image as $frame) {
-                        $frame->sharpenImage(0, $amount);
+                        $frame->convolveImage($kernel, $channels);
                     }
                 } else {
-                    $this->image->sharpenImage(0, $amount);
+                    $this->image->convolveImage($kernel, $channels);
                 }
             } catch (\Exception $e) {
                 throw ImageException::operationFailed('sharpen');
@@ -1021,14 +1029,16 @@ class ImagickDriver extends Driver
      */
     public function brightness(int $level): void
     {
+        $level = max(-100, min(100, $level));
+
         $this->withCoalesced(function () use ($level) {
             try {
                 if ($this->isAnimated()) {
                     foreach ($this->image as $frame) {
-                        $frame->modulateImage(100 + $level, 100, 100);
+                        $frame->brightnessContrastImage($level, 0);
                     }
                 } else {
-                    $this->image->modulateImage(100 + $level, 100, 100);
+                    $this->image->brightnessContrastImage($level, 0);
                 }
             } catch (\Exception $e) {
                 throw ImageException::operationFailed('brightness');
@@ -1041,14 +1051,21 @@ class ImagickDriver extends Driver
      */
     public function contrast(int $level): void
     {
-        $this->withCoalesced(function () use ($level) {
+        $level = max(-100, min(100, $level));
+
+        $slope = ((100 + $level) / 100) ** 2;
+        $contrast = $level >= 0
+            ? 100 * (1 - 1 / $slope)
+            : 100 * ($slope - 1);
+
+        $this->withCoalesced(function () use ($contrast) {
             try {
                 if ($this->isAnimated()) {
                     foreach ($this->image as $frame) {
-                        $frame->sigmoidalContrastImage(true, $level / 10, 0);
+                        $frame->brightnessContrastImage(0, $contrast);
                     }
                 } else {
-                    $this->image->sigmoidalContrastImage(true, $level / 10, 0);
+                    $this->image->brightnessContrastImage(0, $contrast);
                 }
             } catch (\Exception $e) {
                 throw ImageException::operationFailed('contrast');
@@ -1155,14 +1172,32 @@ class ImagickDriver extends Driver
      */
     public function greyscale(): void
     {
-        $this->withCoalesced(function () {
+        $matrix = [
+            0.299, 0.587, 0.114, 0, 0,
+            0.299, 0.587, 0.114, 0, 0,
+            0.299, 0.587, 0.114, 0, 0,
+            0, 0, 0, 1, 0,
+            0, 0, 0, 0, 1,
+        ];
+
+        $this->withCoalesced(function () use ($matrix) {
             try {
                 if ($this->isAnimated()) {
                     foreach ($this->image as $frame) {
-                        $frame->setImageType(Imagick::IMGTYPE_GRAYSCALE);
+                        $frame->colorMatrixImage($matrix);
+                        $frame->setImageType(
+                            $frame->getImageAlphaChannel()
+                                ? Imagick::IMGTYPE_GRAYSCALEMATTE
+                                : Imagick::IMGTYPE_GRAYSCALE
+                        );
                     }
                 } else {
-                    $this->image->setImageType(Imagick::IMGTYPE_GRAYSCALE);
+                    $this->image->colorMatrixImage($matrix);
+                    $this->image->setImageType(
+                        $this->image->getImageAlphaChannel()
+                            ? Imagick::IMGTYPE_GRAYSCALEMATTE
+                            : Imagick::IMGTYPE_GRAYSCALE
+                    );
                 }
             } catch (\Exception $e) {
                 throw ImageException::operationFailed('greyscale');
@@ -1175,14 +1210,22 @@ class ImagickDriver extends Driver
      */
     public function sepia(): void
     {
-        $this->withCoalesced(function () {
+        $matrix = [
+            0.393, 0.769, 0.189, 0, 0,
+            0.349, 0.686, 0.168, 0, 0,
+            0.272, 0.534, 0.131, 0, 0,
+            0, 0, 0, 1, 0,
+            0, 0, 0, 0, 1,
+        ];
+
+        $this->withCoalesced(function () use ($matrix) {
             try {
                 if ($this->isAnimated()) {
                     foreach ($this->image as $frame) {
-                        $frame->sepiaToneImage(80);
+                        $frame->colorMatrixImage($matrix);
                     }
                 } else {
-                    $this->image->sepiaToneImage(80);
+                    $this->image->colorMatrixImage($matrix);
                 }
             } catch (\Exception $e) {
                 throw ImageException::operationFailed('sepia');
@@ -1201,29 +1244,101 @@ class ImagickDriver extends Driver
             try {
                 if ($this->isAnimated()) {
                     foreach ($this->image as $frame) {
-                        $frame->scaleImage(
-                            max(1, $this->getWidth() / $size),
-                            max(1, $this->getHeight() / $size)
-                        );
-                        $frame->scaleImage(
-                            $this->getWidth(),
-                            $this->getHeight()
-                        );
+                        $this->applyPixelateToFrame($frame, $size);
                     }
                 } else {
-                    $this->image->scaleImage(
-                        max(1, $this->getWidth() / $size),
-                        max(1, $this->getHeight() / $size)
-                    );
-                    $this->image->scaleImage(
-                        $this->getWidth(),
-                        $this->getHeight()
-                    );
+                    $this->applyPixelateToFrame($this->image, $size);
                 }
             } catch (\Exception $e) {
                 throw ImageException::operationFailed('pixelate');
             }
         });
+    }
+
+    /**
+     * Apply pixelation to a single frame
+     *
+     * @param Imagick $frame Image frame
+     * @param int $size Block size
+     */
+    private function applyPixelateToFrame(Imagick $frame, int $size): void
+    {
+        $width = $frame->getImageWidth();
+        $height = $frame->getImageHeight();
+        $columns = intdiv($width, $size);
+        $rows = intdiv($height, $size);
+        $fullWidth = $columns * $size;
+        $fullHeight = $rows * $size;
+
+        if ($columns === 0 && $rows === 0) {
+            $frame->resizeImage(1, 1, Imagick::FILTER_BOX, 1);
+            $frame->resizeImage($width, $height, Imagick::FILTER_POINT, 1);
+
+            return;
+        }
+
+        $regions = [];
+
+        if ($columns > 0 && $rows > 0) {
+            $regions[] = [$fullWidth, $fullHeight, 0, 0, $columns, $rows];
+        }
+
+        if ($width > $fullWidth) {
+            if ($rows > 0) {
+                $regions[] = [
+                    $width - $fullWidth,
+                    $fullHeight,
+                    $fullWidth,
+                    0,
+                    1,
+                    $rows,
+                ];
+            }
+
+            $cornerY = $rows > 0 ? $fullHeight : 0;
+            $cornerHeight = $height - $cornerY;
+
+            if ($cornerHeight > 0) {
+                $regions[] = [
+                    $width - $fullWidth,
+                    $cornerHeight,
+                    $fullWidth,
+                    $cornerY,
+                    1,
+                    1,
+                ];
+            }
+        }
+
+        if ($columns > 0 && $height > $fullHeight) {
+            $regions[] = [
+                $fullWidth,
+                $height - $fullHeight,
+                0,
+                $fullHeight,
+                $columns,
+                1,
+            ];
+        }
+
+        foreach ($regions as [$regionWidth, $regionHeight, $offsetX, $offsetY, $blocksX, $blocksY]) {
+            $region = $frame->getImageRegion(
+                $regionWidth,
+                $regionHeight,
+                $offsetX,
+                $offsetY
+            );
+            $region->setImagePage(0, 0, 0, 0);
+            $region->resizeImage($blocksX, $blocksY, Imagick::FILTER_BOX, 1);
+            $region->resizeImage($regionWidth, $regionHeight, Imagick::FILTER_POINT, 1);
+            $frame->compositeImage(
+                $region,
+                Imagick::COMPOSITE_COPY,
+                $offsetX,
+                $offsetY
+            );
+            $region->clear();
+        }
     }
 
     /**
@@ -1524,11 +1639,19 @@ class ImagickDriver extends Driver
             $frameHeight
         );
 
+        $background = in_array(
+            $this->getExtension(),
+            ['png', 'gif', 'webp'],
+            true
+        ) ? 'transparent' : 'black';
+
+        $frame->setImageBackgroundColor(new ImagickPixel($background));
+
         $frame->extentImage(
             $width,
             $height,
-            -(int)$x,
-            -(int)$y
+            -(int) $x,
+            -(int) $y
         );
     }
 }

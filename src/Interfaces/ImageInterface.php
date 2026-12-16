@@ -332,7 +332,7 @@ interface ImageInterface
     /**
      * Apply sharpen filter
      *
-     * @param int $amount Sharpen intensity
+     * @param int $amount Sharpen intensity (0..100)
      * @return self
      */
     public function sharpen(int $amount = 1): self;
@@ -340,7 +340,7 @@ interface ImageInterface
     /**
      * Adjust brightness
      *
-     * @param int $level Brightness level
+     * @param int $level Brightness level (-100..100, positive values brighten)
      * @return self
      */
     public function brightness(int $level): self;
@@ -348,7 +348,7 @@ interface ImageInterface
     /**
      * Adjust contrast
      *
-     * @param int $level Contrast level
+     * @param int $level Contrast level (-100..100, positive values increase contrast)
      * @return self
      */
     public function contrast(int $level): self;

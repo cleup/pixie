@@ -221,7 +221,7 @@ $image->resizeCanvas(1000, 800, 'center');
 $image->blur(2);
 $image->sharpen(1);
 $image->brightness(20);
-$image->contrast(-10);
+$image->contrast(10);
 $image->gamma(1.2);
 
 // Color effects
