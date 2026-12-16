@@ -1,6 +1,6 @@
 {
     "name": "cleup/pixie",
-    "version": "1.1.8",
+    "version": "1.1.1",
     "description": "Unified API for image editing, transformation, and optimization in PHP. Supports resizing, cropping, filters, watermarks, and GIF animation",
     "keywords": [
         "pixie",
