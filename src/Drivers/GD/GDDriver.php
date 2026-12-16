@@ -65,7 +65,10 @@ class GDDriver extends Driver
             $sourceBytes = (string) file_get_contents($path);
         }
 
-        if ($extension === 'webp' && $this->isAnimatedWebp($sourceBytes)) {
+        if (
+            $extension === 'webp' &&
+            $this->isAnimatedWebp($sourceBytes)
+        ) {
             $this->loadAnimatedWebp($sourceBytes);
             return;
         }
@@ -77,7 +80,10 @@ class GDDriver extends Driver
                 $gifBytes = $sourceBytes ?? '';
                 $parsedGif = AnimatedGif::parse($gifBytes);
 
-                if ($parsedGif !== null && count($parsedGif['frames']) > 1) {
+                if (
+                    $parsedGif !== null &&
+                    count($parsedGif['frames']) > 1
+                ) {
                     $this->loadAnimatedGif($parsedGif, $gifBytes);
                     return;
                 }
@@ -114,7 +120,6 @@ class GDDriver extends Driver
         $this->image = $imageResource;
 
         if ($extension === 'gif' && $sourceBytes !== null) {
-            // Keep original bytes for lossless passthrough of untouched GIFs
             $this->gif = ['source' => $sourceBytes];
         }
 
@@ -154,8 +159,10 @@ class GDDriver extends Driver
      * @param array $parsed Parsed GIF structure from AnimatedGif::parse()
      * @param string $sourceBytes Original GIF binary data
      */
-    private function loadAnimatedGif(array $parsed, string $sourceBytes): void
-    {
+    private function loadAnimatedGif(
+        array $parsed,
+        string $sourceBytes
+    ): void {
         $this->frames = [];
         $this->gif = [
             'delays' => [],
@@ -342,6 +349,7 @@ class GDDriver extends Driver
         int $height
     ): GdImage {
         $canvas = imagecreatetruecolor($width, $height);
+
         imagealphablending($canvas, false);
         imagesavealpha($canvas, true);
         imagefill(
@@ -389,6 +397,7 @@ class GDDriver extends Driver
                 $rect['width'],
                 $rect['height']
             );
+
             if (PHP_VERSION_ID < 80500) {
                 call_user_func('imagedestroy', $frameImage);
             }
@@ -419,7 +428,9 @@ class GDDriver extends Driver
                 imagesx($canvas),
                 imagesy($canvas)
             );
+
             imagealphablending($canvas, true);
+
             if (PHP_VERSION_ID < 80500) {
                 call_user_func('imagedestroy', $restore);
             }
@@ -439,16 +450,29 @@ class GDDriver extends Driver
         $width = imagesx($source);
         $height = imagesy($source);
         $snapshot = imagecreatetruecolor($width, $height);
+
         imagealphablending($snapshot, false);
         imagesavealpha($snapshot, true);
+
         imagefill(
             $snapshot,
             0,
             0,
             imagecolorallocatealpha($snapshot, 0, 0, 0, 127)
         );
+
         imagealphablending($snapshot, true);
-        imagecopy($snapshot, $source, 0, 0, 0, 0, $width, $height);
+
+        imagecopy(
+            $snapshot,
+            $source,
+            0,
+            0,
+            0,
+            0,
+            $width,
+            $height
+        );
 
         return $snapshot;
     }
@@ -471,7 +495,10 @@ class GDDriver extends Driver
 
         $frames = $this->frames;
 
-        if (empty($frames) && $this->image instanceof GdImage) {
+        if (
+            empty($frames) &&
+            $this->image instanceof GdImage
+        ) {
             $frames = [$this->image];
         }
 
@@ -583,7 +610,10 @@ class GDDriver extends Driver
             return false;
         }
 
-        if ($this->isEnabledGifsicle() && $this->isAvailableGifsicle()) {
+        if (
+            $this->isEnabledGifsicle() &&
+            $this->isAvailableGifsicle()
+        ) {
             $data = $this->optimizeGifData($data, $quality) ?? $data;
         }
 
@@ -948,7 +978,9 @@ class GDDriver extends Driver
             }
 
             $quality = $this->normalizeQuality($quality, $format);
+
             $this->preserveTransparency();
+
             ob_start();
             imagegif($this->image, null);
 
@@ -1306,7 +1338,14 @@ class GDDriver extends Driver
             &$newWidth,
             &$newHeight
         ) {
-            $sizes = $this->applyCropToFrame($frame, $x, $y, $width, $height);
+            $sizes = $this->applyCropToFrame(
+                $frame,
+                $x,
+                $y,
+                $width,
+                $height
+            );
+
             $newWidth = $sizes[0];
             $newHeight = $sizes[1];
         });
@@ -1345,8 +1384,8 @@ class GDDriver extends Driver
             $newWidth = 1;
             $newHeight = 1;
             $newImage = imagecreatetruecolor($newWidth, $newHeight);
-
             $transparent = imagecolorallocatealpha($newImage, 0, 0, 0, 127);
+
             imagefill($newImage, 0, 0, $transparent);
             imagesavealpha($newImage, true);
 
@@ -1393,7 +1432,16 @@ class GDDriver extends Driver
             imagesavealpha($newImage, true);
         }
 
-        imagecopy($newImage, $frame, 0, 0, $srcX, $srcY, $newWidth, $newHeight);
+        imagecopy(
+            $newImage,
+            $frame,
+            0,
+            0,
+            $srcX,
+            $srcY,
+            $newWidth,
+            $newHeight
+        );
 
         if ($this->getExtension() === 'gif') {
             imagetruecolortopalette($newImage, true, 256);
@@ -1449,7 +1497,16 @@ class GDDriver extends Driver
             $offsetX = (int)(($newWidth - $rotatedWidth) / 2);
             $offsetY = (int)(($newHeight - $rotatedHeight) / 2);
 
-            imagecopy($rotated, $rotatedImage, $offsetX, $offsetY, 0, 0, $rotatedWidth, $rotatedHeight);
+            imagecopy(
+                $rotated,
+                $rotatedImage,
+                $offsetX,
+                $offsetY,
+                0,
+                0,
+                $rotatedWidth,
+                $rotatedHeight
+            );
 
             if (strtolower($backgroundColor) === 'transparent') {
                 imagesavealpha($rotated, true);
@@ -1691,8 +1748,12 @@ class GDDriver extends Driver
     /**
      * {@inheritdoc}
      */
-    public function watermark($watermark, string $position = 'bottom-right', int $offsetX = 10, int $offsetY = 10): void
-    {
+    public function watermark(
+        mixed $watermark,
+        string $position = 'bottom-right',
+        int $offsetX = 10,
+        int $offsetY = 10
+    ): void {
         if (is_string($watermark)) {
             $watermarkData = @file_get_contents($watermark);
 
@@ -1789,10 +1850,15 @@ class GDDriver extends Driver
             return;
         }
 
-        // GD decoders do not retain EXIF, but GIF/WebP source bytes may
-        // contain metadata/comments. Mark them modified so passthrough
-        // cannot restore the original file with metadata intact.
         if (in_array($this->getExtension(), ['gif', 'webp'], true)) {
+            if (
+                $this->isAnimated() &&
+                !$this->gifComposited &&
+                !empty($this->gif['frames'])
+            ) {
+                $this->compositeGifFrames();
+            }
+
             $this->gifModified = true;
         }
     }

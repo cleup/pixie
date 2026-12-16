@@ -126,6 +126,7 @@ class AnimatedGif
                 [$left, $top, $frameWidth, $frameHeight] = array_values(
                     unpack('v4', substr($bytes, $offset, 8))
                 );
+
                 $flags = ord($bytes[$offset + 8]);
                 $offset += 9;
 
@@ -168,14 +169,26 @@ class AnimatedGif
                 continue;
             }
 
-            return count($frames) > 0 ? self::result($frames, $loop, $width, $height, $globalColorTable) : null;
+            return count($frames) > 0 ? self::result(
+                $frames,
+                $loop,
+                $width,
+                $height,
+                $globalColorTable
+            ) : null;
         }
 
         if (count($frames) === 0) {
             return null;
         }
 
-        return self::result($frames, $loop, $width, $height, $globalColorTable);
+        return self::result(
+            $frames,
+            $loop,
+            $width,
+            $height,
+            $globalColorTable
+        );
     }
 
     /**
@@ -273,7 +286,9 @@ class AnimatedGif
         int $canvasWidth,
         int $canvasHeight
     ): string {
-        $output = 'GIF89a' . pack('vv', $canvasWidth, $canvasHeight) . "\x70\x00\x00";
+        $output = 'GIF89a' .
+            pack('vv', $canvasWidth, $canvasHeight) .
+            "\x70\x00\x00";
 
         $transparentIndex = $frame['transparentIndex'];
 
@@ -282,8 +297,11 @@ class AnimatedGif
             $frame['disposal'] > 0 ||
             $transparentIndex >= 0
         ) {
-            $controlPacked = ($frame['disposal'] << 2) | ($transparentIndex >= 0 ? 1 : 0);
-            $output .= "\x21\xF9\x04" . chr($controlPacked) . pack('v', $frame['delay'])
+            $controlPacked = ($frame['disposal'] << 2) |
+                ($transparentIndex >= 0 ? 1 : 0);
+
+            $output .= "\x21\xF9\x04" . chr($controlPacked) .
+                pack('v', $frame['delay'])
                 . chr(max(0, $transparentIndex)) . "\x00";
         }
 
@@ -322,7 +340,7 @@ class AnimatedGif
      * Encode GD images into an animated GIF.
      *
      * @param GdImage[] $frames Full-canvas frame images
-     * @param int[] $delays Frame delays in centiseconds
+     * @param int[] $delays Frame delays
      * @param int|null $loop Loop count (0 = infinite, null = play once)
      * @param int $canvasWidth Canvas width
      * @param int $canvasHeight Canvas height
@@ -339,10 +357,13 @@ class AnimatedGif
         int $canvasHeight,
         ?array $rects = null
     ): string {
-        $output = 'GIF89a' . pack('vv', $canvasWidth, $canvasHeight) . "\x70\x00\x00";
+        $output = 'GIF89a' .
+            pack('vv', $canvasWidth, $canvasHeight)
+            . "\x70\x00\x00";
 
         if ($loop !== null) {
-            $output .= "\x21\xFF\x0BNETSCAPE2.0\x03\x01" . pack('v', $loop) . "\x00";
+            $output .= "\x21\xFF\x0BNETSCAPE2.0\x03\x01" .
+                pack('v', $loop) . "\x00";
         }
 
         foreach ($frames as $i => $frame) {
@@ -407,8 +428,10 @@ class AnimatedGif
      * @param string|null $globalColorTable Global color table bytes
      * @return GdImage|null
      */
-    public static function decodeFrame(array $frame, ?string $globalColorTable): ?GdImage
-    {
+    public static function decodeFrame(
+        array $frame,
+        ?string $globalColorTable
+    ): ?GdImage {
         $activeColorTable = $frame['colorTable'] ?? $globalColorTable;
 
         if ($activeColorTable === null || $frame['width'] < 1 || $frame['height'] < 1) {
@@ -488,7 +511,11 @@ class AnimatedGif
         int $minCodeSize,
         int $pixelCount
     ): ?string {
-        if ($minCodeSize < 2 || $minCodeSize > 11 || $data === '') {
+        if (
+            $minCodeSize < 2 ||
+            $minCodeSize > 11 ||
+            $data === ''
+        ) {
             return null;
         }
 
@@ -640,8 +667,10 @@ class AnimatedGif
     /**
      * Read a sequence of data sub-blocks
      */
-    private static function readSubBlocks(string $bytes, int &$offset): string
-    {
+    private static function readSubBlocks(
+        string $bytes,
+        int &$offset
+    ): string {
         $data = '';
         $length = strlen($bytes);
 
@@ -803,14 +832,14 @@ class AnimatedGif
      * @param int $colors Palette color budget
      * @return GdImage
      */
-    public static function frameToPalette(GdImage $frame, int $colors): GdImage
-    {
+    public static function frameToPalette(
+        GdImage $frame,
+        int $colors
+    ): GdImage {
         $frame = self::toTrueColor($frame);
-
         $width = imagesx($frame);
         $height = imagesy($frame);
         $budget = max(2, min(254, $colors));
-
         $hasTransparency = false;
         $transparencyMap = str_repeat("\0", $width * $height);
         $uniqueColors = [];
@@ -872,6 +901,7 @@ class AnimatedGif
                 }
 
                 $rgb = imagecolorat($frame, $x, $y) & 0xFFFFFF;
+
                 imagesetpixel($palette, $x, $y, $indexMap[$rgb]);
             }
         }
@@ -894,7 +924,6 @@ class AnimatedGif
     ): GdImage {
         $width = imagesx($frame);
         $height = imagesy($frame);
-
         $hasTransparency = false;
         $transparencyMap = str_repeat("\0", $width * $height);
         $usedColors = [];

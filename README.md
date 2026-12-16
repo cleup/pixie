@@ -4,12 +4,12 @@ A powerful, flexible, and easy-to-use image manipulation library for PHP with su
 
 ## Features
 
-- 🖼️ Dual Driver Support - Choose between GD or Imagick based on your needs
-- 🎞️ Animation Support - Full animated GIF and animated WebP support on both GD and Imagick drivers
-- 🎯 High Quality - Excellent quality preservation with optimized algorithms
-- 📐 Multiple Operations - Resize, crop, rotate, flip, filters, and more
-- 💧 Transparency Support - Full alpha channel support for PNG and GIF
-- 🚀 Performance Optimized - Efficient memory usage and processing
+- Dual Driver Support - Choose between GD or Imagick based on your needs
+- Animation Support - Full animated GIF and animated WebP support on both GD and Imagick drivers
+- High Quality - Excellent quality preservation with optimized algorithms
+- Multiple Operations - Resize, crop, rotate, flip, filters, and more
+- Transparency Support - Full alpha channel support for PNG and GIF
+- Performance Optimized - Efficient memory usage and processing
 
 ## Installation
 
@@ -149,7 +149,7 @@ $binaryData = $image->toString('png', 100);
 The `quality` value (0-100) means the same thing for every format:
 
 | Format | Meaning |
-|---|---|
+| --- | --- |
 | JPEG / WEBP | Encoder quality, passed directly (80 ≈ visually good) |
 | PNG | Lossless — quality only changes compression effort, pixels are never altered |
 | GIF | Palette budget on a quadratic scale: 100 → 256 colors, 80 → ~164, 50 → ~64, 25 → ~16 |

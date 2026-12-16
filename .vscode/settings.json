@@ -1,8 +1,17 @@
 {
     "cSpell.words": [
+        "ALPH",
+        "ANMF",
         "greyscale",
         "imagebmp",
         "imagecreatefrombmp",
-        "truecolor"
+        "IMGTYPE",
+        "LAYERMETHOD",
+        "loopcount",
+        "OPTIMIZEPLUS",
+        "phpunit",
+        "truecolor",
+        "unoptimize",
+        "webp"
     ]
 }

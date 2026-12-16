@@ -208,8 +208,10 @@ abstract class Driver implements DriverInterface
      * @param int|null $quality Quality level
      * @return bool
      */
-    protected function saveGifOptimally(string $path, ?int $quality = null): bool
-    {
+    protected function saveGifOptimally(
+        string $path,
+        ?int $quality = null
+    ): bool {
         $dir = dirname($path);
         if (!is_dir($dir)) {
             mkdir($dir, 0755, true);
@@ -683,8 +685,10 @@ abstract class Driver implements DriverInterface
      * @param bool $deleteAfter Delete file after reading
      * @return string
      */
-    protected function getTempFile(string $path, bool $deleteAfter = true): string
-    {
+    protected function getTempFile(
+        string $path,
+        bool $deleteAfter = true
+    ): string {
         $data = is_file($path) ? file_get_contents($path) : '';
 
         if ($deleteAfter) {

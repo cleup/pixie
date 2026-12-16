@@ -802,8 +802,14 @@ class AnimatedFormatsTest extends TestCase
     {
         mt_srand(20240601);
         $palette = [
-            0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00,
-            0xFF00FF, 0x00FFFF, 0xFFFFFF, 0x000000,
+            0xFF0000,
+            0x00FF00,
+            0x0000FF,
+            0xFFFF00,
+            0xFF00FF,
+            0x00FFFF,
+            0xFFFFFF,
+            0x000000,
         ];
         $driver = 'gd';
 

@@ -186,6 +186,42 @@ class RegressionTest extends TestCase
         }
     }
 
+    public function testStripExifPreservesAnimatedGifFrames(): void
+    {
+        $src = $this->inputPath . '/' . TEST_IMAGE_GIF_ANIMATED;
+
+        if (!file_exists($src)) {
+            $this->markTestSkipped('Animated GIF fixture not found');
+        }
+
+        $source = AnimatedGif::parse((string) file_get_contents($src));
+        $this->assertNotNull($source);
+        $sourceFrames = count($source['frames']);
+        $this->assertGreaterThan(1, $sourceFrames);
+
+        foreach ($this->availableDrivers() as $driver) {
+            $out = $this->out('animated-gif-stripped.gif', $driver);
+
+            $this->assertTrue(
+                ImageManager::createFromPath($src, $driver)
+                    ->stripExif()
+                    ->save($out)
+            );
+
+            $parsed = AnimatedGif::parse((string) file_get_contents($out));
+
+            $this->assertNotNull(
+                $parsed,
+                "stripExif() must keep the GIF animatable ({$driver})"
+            );
+            $this->assertSame(
+                $sourceFrames,
+                count($parsed['frames']),
+                "stripExif() must not drop animated GIF frames ({$driver})"
+            );
+        }
+    }
+
     public function testExplicitQualityReencodesAnimatedWebp(): void
     {
         $src = $this->inputPath . '/' . TEST_IMAGE_WEBP_ANIMATED;

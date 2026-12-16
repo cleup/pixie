@@ -12,12 +12,8 @@ class AnimatedWebp
     /**
      * Encode GD frames into an animated WEBP container.
      *
-     * Every frame is stored as a full-canvas WEBP image with "do not
-     * blend" mode, so frames can be decoded independently without
-     * depending on previous frame pixels.
-     *
      * @param GdImage[] $frames Full-canvas frame snapshots
-     * @param int[] $delays Frame delays in centiseconds
+     * @param int[] $delays Frame delays
      * @param int|null $loop Loop count (0 = infinite, null = play once)
      * @param int $width Canvas width
      * @param int $height Canvas height
@@ -66,6 +62,7 @@ class AnimatedWebp
             }
 
             ob_start();
+
             $written = imagewebp($prepared, null, $quality);
             $bytes = ob_get_clean();
 
@@ -80,7 +77,11 @@ class AnimatedWebp
             }
 
             $frameHasAlpha = false;
-            $chunks = self::extractImageChunks($bytes, $frameHasAlpha);
+
+            $chunks = self::extractImageChunks(
+                $bytes,
+                $frameHasAlpha
+            );
 
             if ($chunks === null) {
                 return '';
@@ -94,11 +95,14 @@ class AnimatedWebp
         }
 
         $flags = 0x02 | ($hasAlpha ? 0x10 : 0);
+
         $vp8x = 'VP8X' . pack('V', 10)
             . chr($flags) . "\0\0\0"
             . self::writeUint24($width - 1)
             . self::writeUint24($height - 1);
+
         $loopCount = $loop === null ? 1 : max(0, min(65535, $loop));
+
         $anim = 'ANIM' . pack('V', 6)
             . pack('V', 0)
             . pack('v', $loopCount);
@@ -163,7 +167,13 @@ class AnimatedWebp
                 return null;
             }
 
-            if (in_array($chunkType, ['ALPH', 'VP8 ', 'VP8L'], true)) {
+            if (
+                in_array(
+                    $chunkType,
+                    ['ALPH', 'VP8 ', 'VP8L'],
+                    true
+                )
+            ) {
                 $chunks .= $chunkType
                     . pack('V', $chunkSize)
                     . substr($bytes, $offset + 8, $chunkSize);
@@ -197,6 +207,7 @@ class AnimatedWebp
         int $height
     ): GdImage {
         $canvas = imagecreatetruecolor($width, $height);
+        
         imagealphablending($canvas, false);
         imagesavealpha($canvas, true);
         imagefill(

@@ -22,7 +22,7 @@ class NativeGifOptimizer
      * normalized to truecolor before palette and delta processing.
      *
      * @param GdImage[] $frames Display snapshots, one per frame
-     * @param int[] $delays Frame delays in centiseconds
+     * @param int[] $delays Frame delays
      * @param int|null $loop Loop count (0 = infinite, null = play once)
      * @param int $width Canvas width
      * @param int $height Canvas height
@@ -149,8 +149,10 @@ class NativeGifOptimizer
      * @param int $colors Palette color budget
      * @return GdImage[] Palette-mapped frames
      */
-    private function applySharedPalette(array $frames, int $colors): array
-    {
+    private function applySharedPalette(
+        array $frames,
+        int $colors
+    ): array {
         $budget = max(2, min(255, $colors));
         $frequency = [];
 
@@ -176,7 +178,12 @@ class NativeGifOptimizer
             $paletteColors = array_keys($frequency);
         } else {
             arsort($frequency);
-            $paletteColors = array_slice(array_keys($frequency), 0, $budget);
+
+            $paletteColors = array_slice(
+                array_keys($frequency),
+                0,
+                $budget
+            );
         }
 
         $colorMap = [];
@@ -198,7 +205,10 @@ class NativeGifOptimizer
                 $redDelta = $r - (($candidate >> 16) & 0xFF);
                 $greenDelta = $g - (($candidate >> 8) & 0xFF);
                 $blueDelta = $b - ($candidate & 0xFF);
-                $distance = $redDelta * $redDelta + $greenDelta * $greenDelta + $blueDelta * $blueDelta;
+
+                $distance = $redDelta * $redDelta +
+                    $greenDelta * $greenDelta +
+                    $blueDelta * $blueDelta;
 
                 if ($distance < $nearestDistance) {
                     $nearestDistance = $distance;
@@ -383,6 +393,7 @@ class NativeGifOptimizer
         }
 
         $palette = AnimatedGif::frameToPalette($deltaImage, $colors);
+
         if (PHP_VERSION_ID < 80500) {
             call_user_func('imagedestroy', $deltaImage);
         }
@@ -430,7 +441,11 @@ class NativeGifOptimizer
     private function createPlaceholderFrame(): GdImage
     {
         $frame = imagecreate(1, 1);
-        imagecolortransparent($frame, imagecolorallocate($frame, 0, 0, 0));
+
+        imagecolortransparent(
+            $frame,
+            imagecolorallocate($frame, 0, 0, 0)
+        );
 
         return $frame;
     }

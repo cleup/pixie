@@ -173,7 +173,11 @@ class ImagickDriver extends Driver
 
         $dir = dirname($path);
 
-        if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
+        if (
+            !is_dir($dir) &&
+            !@mkdir($dir, 0755, true) &&
+            !is_dir($dir)
+        ) {
             throw ImageException::directoryNotFound($dir);
         }
 
@@ -242,8 +246,10 @@ class ImagickDriver extends Driver
      * @return bool Success status
      * @throws \Exception When the ImageMagick build cannot write animated WEBP
      */
-    private function saveAnimatedWebp(string $path, int $quality): bool
-    {
+    private function saveAnimatedWebp(
+        string $path,
+        int $quality
+    ): bool {
         $image = clone $this->image;
         $image = $image->coalesceImages();
         $image->stripImage();
@@ -275,8 +281,10 @@ class ImagickDriver extends Driver
      * @param int|null $quality Quality level
      * @return bool
      */
-    protected function saveGifDirect(string $path, ?int $quality = null): bool
-    {
+    protected function saveGifDirect(
+        string $path,
+        ?int $quality = null
+    ): bool {
         if (($data = $this->getGifPassthroughData($quality)) !== null) {
             return file_put_contents($path, $data) !== false;
         }
@@ -374,8 +382,10 @@ class ImagickDriver extends Driver
      * @param int $quality Quality level (0-100)
      * @return bool Success status
      */
-    private function saveStaticGif(string $path, int $quality): bool
-    {
+    private function saveStaticGif(
+        string $path,
+        int $quality
+    ): bool {
         return $this->prepareStaticGif($quality)->writeImage($path);
     }
 
@@ -1220,7 +1230,7 @@ class ImagickDriver extends Driver
      * {@inheritdoc}
      */
     public function watermark(
-        $watermark,
+        mixed $watermark,
         string $position = 'bottom-right',
         int $offsetX = 10,
         int $offsetY = 10

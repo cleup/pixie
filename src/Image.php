@@ -304,7 +304,11 @@ class Image implements ImageInterface
     ): self {
         $this->ensureLoadedDimensions();
 
-        if (!$upscale && !$this->isUpscale() && $width > $this->getWidth()) {
+        if (
+            !$upscale &&
+            !$this->isUpscale() &&
+            $width > $this->getWidth()
+        ) {
             return $this;
         }
 
@@ -329,12 +333,16 @@ class Image implements ImageInterface
     ): self {
         $this->ensureLoadedDimensions();
 
-        if (!$upscale && !$this->isUpscale() && $height > $this->getHeight()) {
+        if (
+            !$upscale &&
+            !$this->isUpscale() &&
+            $height > $this->getHeight()
+        ) {
             return $this;
         }
 
         $width = (int) round($height * $this->getAspectRatio());
-        
+
         $this->driver->resize(
             $width,
             $height,
