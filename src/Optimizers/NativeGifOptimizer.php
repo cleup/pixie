@@ -27,6 +27,10 @@ class NativeGifOptimizer
      * @param int $width Canvas width
      * @param int $height Canvas height
      * @param int $colors Palette color budget
+     * @param int|null $quality Quality level, caps the budget relative
+     *        to the actual source colors when below 95
+     * @param int|null $toleranceOverride Lossy pixel tolerance; computed
+     *        from $quality when null
      * @return string GIF binary data or empty string on failure
      */
     public function encodeFrames(
@@ -35,7 +39,9 @@ class NativeGifOptimizer
         ?int $loop,
         int $width,
         int $height,
-        int $colors
+        int $colors,
+        ?int $quality = null,
+        ?int $toleranceOverride = null
     ): string {
         if (empty($frames) || $width < 1 || $height < 1) {
             return '';
@@ -49,7 +55,10 @@ class NativeGifOptimizer
             $frames[$i] = AnimatedGif::toTrueColor($frame);
         }
 
-        $frames = $this->applySharedPalette($frames, $colors);
+        $frames = $this->applySharedPalette($frames, $colors, $quality);
+
+        $tolerance = $toleranceOverride
+            ?? self::lossyTolerance($quality);
 
         $accumulated = $this->createTransparentCanvas($width, $height);
         $outFrames = [];
@@ -60,7 +69,8 @@ class NativeGifOptimizer
             $delta = $this->buildDeltaFrame(
                 $accumulated,
                 $current,
-                $colors
+                $colors,
+                $tolerance
             );
 
             if ($delta['erase']) {
@@ -91,7 +101,8 @@ class NativeGifOptimizer
                 $delta = $this->buildDeltaFrame(
                     $accumulated,
                     $current,
-                    $colors
+                    $colors,
+                    $tolerance
                 );
             }
 
@@ -109,18 +120,7 @@ class NativeGifOptimizer
 
             $outDelays[] = $delays[$i] ?? 0;
 
-            imagealphablending($accumulated, false);
-            imagecopy(
-                $accumulated,
-                $current,
-                0,
-                0,
-                0,
-                0,
-                imagesx($current),
-                imagesy($current)
-            );
-            imagealphablending($accumulated, true);
+            $this->accumulateFrame($accumulated, $current, $tolerance);
         }
 
         if (PHP_VERSION_ID < 80500) {
@@ -142,16 +142,111 @@ class NativeGifOptimizer
     }
 
     /**
+     * Lossy pixel tolerance for a quality level: pixels whose color
+     * distance is below it are treated as unchanged in delta frames
+     * (the pure-PHP equivalent of gifsicle's --lossy threshold).
+     *
+     * @param int|null $quality Quality level
+     */
+    public static function lossyTolerance(?int $quality): int
+    {
+        if ($quality === null || $quality >= 95) {
+            return 0;
+        }
+
+        return (int) round((100 - $quality) * 0.3);
+    }
+
+    /**
+     * Encode with adaptive lossy escalation.
+     *
+     * @param GdImage[] $frames Display snapshots, one per frame
+     * @param int[] $delays Frame delays
+     * @param int|null $loop Loop count (0 = infinite, null = play once)
+     * @param int $width Canvas width
+     * @param int $height Canvas height
+     * @param int $colors Palette color budget
+     * @param int|null $quality Quality level
+     * @param int|null $sourceSize Size in bytes of the untouched source
+     *        GIF, when the output must not exceed it; null disables
+     *        escalation (modified images have no such target)
+     * @return string GIF binary data or empty string on failure
+     */
+    public function encodeFramesAdaptive(
+        array $frames,
+        array $delays,
+        ?int $loop,
+        int $width,
+        int $height,
+        int $colors,
+        ?int $quality,
+        ?int $sourceSize
+    ): string {
+        if ($quality === null || $quality >= 95 || $sourceSize === null || $sourceSize < 1) {
+            return $this->encodeFrames(
+                $frames,
+                $delays,
+                $loop,
+                $width,
+                $height,
+                $colors,
+                $quality
+            );
+        }
+
+        $tolerance = self::lossyTolerance($quality);
+        $maxTolerance = max($tolerance, 100 - $quality);
+        $best = '';
+
+        while (true) {
+            $data = $this->encodeFrames(
+                $frames,
+                $delays,
+                $loop,
+                $width,
+                $height,
+                $colors,
+                $quality,
+                $tolerance
+            );
+
+            if ($data === '') {
+                return $best;
+            }
+
+            if (strlen($data) < $sourceSize) {
+                return $data;
+            }
+
+            if ($best === '' || strlen($data) < strlen($best)) {
+                $best = $data;
+            }
+
+            if ($tolerance >= $maxTolerance) {
+                return $best;
+            }
+
+            $tolerance = min(
+                $maxTolerance,
+                max($tolerance + 1, (int) round($tolerance * 1.5))
+            );
+        }
+    }
+
+    /**
      * Map all frames onto one shared palette so consecutive frames
      * cannot flicker from independent quantization
      *
      * @param GdImage[] $frames Frame images
      * @param int $colors Palette color budget
+     * @param int|null $quality Quality level, caps the budget relative
+     *        to the actual source colors when below 95
      * @return GdImage[] Palette-mapped frames
      */
     private function applySharedPalette(
         array $frames,
-        int $colors
+        int $colors,
+        ?int $quality = null
     ): array {
         $budget = max(2, min(255, $colors));
         $frequency = [];
@@ -172,6 +267,27 @@ class NativeGifOptimizer
                     $frequency[$rgb] = ($frequency[$rgb] ?? 0) + 1;
                 }
             }
+        }
+
+        $sourceColors = count($frequency);
+
+        if (
+            $quality !== null &&
+            $quality < 95 &&
+            $sourceColors > 2
+        ) {
+            $budget = max(
+                2,
+                min($budget, (int) floor($sourceColors * $quality / 100))
+            );
+
+            // Keep enough palette colors for good rendering; the output
+            // size is controlled by the lossy frame tolerance instead
+            $floor = $sourceColors >= 128
+                ? ($quality < 50 ? 64 : 128)
+                : min($sourceColors, 128);
+
+            $budget = max(min($floor, 255), $budget);
         }
 
         if (count($frequency) <= $budget) {
@@ -278,14 +394,17 @@ class NativeGifOptimizer
      * @param GdImage $accumulated Canvas content before this frame
      * @param GdImage $current Full-canvas frame to encode
      * @param int $colors Palette color budget
+     * @param int $tolerance Color distance treated as "unchanged"
      * @return array Frame descriptor with 'image', 'left', 'top',
      *         'disposal', 'empty' and 'erase' keys
      */
     private function buildDeltaFrame(
         GdImage $accumulated,
         GdImage $current,
-        int $colors
+        int $colors,
+        int $tolerance = 0
     ): array {
+        $tolerance2 = $tolerance * $tolerance * 3;
         $frameWidth = imagesx($current);
         $frameHeight = imagesy($current);
         $canvasWidth = imagesx($accumulated);
@@ -319,7 +438,8 @@ class NativeGifOptimizer
                 } else {
                     $previousColor = imagecolorat($accumulated, $x, $y);
                     $isChanged = ((($previousColor >> 24) & 0x7F) >= 120)
-                        || (($previousColor & 0xFFFFFF) !== ($color & 0xFFFFFF));
+                        || self::colorDistance2($previousColor, $color)
+                            > $tolerance2;
                 }
 
                 if ($isChanged) {
@@ -377,7 +497,8 @@ class NativeGifOptimizer
 
                     if (
                         ((($previousColor >> 24) & 0x7F) < 120) &&
-                        (($previousColor & 0xFFFFFF) === ($color & 0xFFFFFF))
+                        self::colorDistance2($previousColor, $color)
+                            <= $tolerance2
                     ) {
                         continue;
                     }
@@ -406,6 +527,81 @@ class NativeGifOptimizer
             'empty' => false,
             'erase' => false,
         ];
+    }
+
+    /**
+     * Move the accumulated canvas to the displayed state of the frame:
+     * encoded pixels adopt the new color, skipped (within tolerance)
+     * pixels keep the previous one so errors never accumulate
+     */
+    private function accumulateFrame(
+        GdImage $accumulated,
+        GdImage $current,
+        int $tolerance
+    ): void {
+        imagealphablending($accumulated, false);
+
+        if ($tolerance <= 0) {
+            imagecopy(
+                $accumulated,
+                $current,
+                0,
+                0,
+                0,
+                0,
+                imagesx($current),
+                imagesy($current)
+            );
+            imagealphablending($accumulated, true);
+
+            return;
+        }
+
+        $tolerance2 = $tolerance * $tolerance * 3;
+        $transparent = imagecolorallocatealpha($accumulated, 0, 0, 0, 127);
+
+        for ($y = 0; $y < imagesy($current); $y++) {
+            for ($x = 0; $x < imagesx($current); $x++) {
+                $c = imagecolorat($current, $x, $y);
+                $p = imagecolorat($accumulated, $x, $y);
+                $cTransparent = ((($c >> 24) & 0x7F) >= 120);
+                $pTransparent = ((($p >> 24) & 0x7F) >= 120);
+
+                if ($cTransparent && $pTransparent) {
+                    continue;
+                }
+
+                if ($cTransparent) {
+                    imagesetpixel($accumulated, $x, $y, $transparent);
+                    continue;
+                }
+
+                if ($pTransparent) {
+                    imagesetpixel($accumulated, $x, $y, $c & 0xFFFFFF);
+                    continue;
+                }
+
+                if (self::colorDistance2($c, $p) <= $tolerance2) {
+                    continue;
+                }
+
+                imagesetpixel($accumulated, $x, $y, $c & 0xFFFFFF);
+            }
+        }
+
+        imagealphablending($accumulated, true);
+    }
+
+    /**
+     * Squared RGB distance between two packed GD colors
+     */
+    private static function colorDistance2(int $a, int $b): int
+    {
+        $dr = (($a >> 16) & 0xFF) - (($b >> 16) & 0xFF);
+        $dg = (($a >> 8) & 0xFF) - (($b >> 8) & 0xFF);
+        $db = ($a & 0xFF) - ($b & 0xFF);
+
+        return $dr * $dr + $dg * $dg + $db * $db;
     }
 
     /**

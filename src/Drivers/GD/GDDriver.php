@@ -533,13 +533,7 @@ class GDDriver extends Driver
      */
     private function encodeAnimatedGif(?int $quality): string
     {
-        if (
-            $quality === null &&
-            !$this->gifModified &&
-            !empty($this->gif['source'])
-        ) {
-            return $this->gif['source'];
-        }
+        $quality = $this->normalizeQuality($quality, 'gif');
 
         $useRaw = !$this->gifModified && !empty($this->gif['frames']);
         $total = $useRaw
@@ -590,13 +584,20 @@ class GDDriver extends Driver
             }
         }
 
-        return (new NativeGifOptimizer())->encodeFrames(
+        $source = $this->gif['source'] ?? null;
+        $sourceSize = (!$this->gifModified && is_string($source))
+            ? strlen($source)
+            : null;
+
+        return (new NativeGifOptimizer())->encodeFramesAdaptive(
             $snapshots,
             $delays,
             $this->gif['loop'] ?? null,
             $width,
             $height,
-            $colors
+            $colors,
+            $quality,
+            $sourceSize
         );
     }
 
@@ -611,11 +612,14 @@ class GDDriver extends Driver
         string $path,
         ?int $quality = null
     ): bool {
+        $quality = $this->normalizeQuality($quality, 'gif');
         $data = $this->encodeAnimatedGif($quality);
 
         if ($data === '') {
             return false;
         }
+
+        $data = $this->gifNeverLarger($data);
 
         if (
             $this->isEnabledGifsicle() &&
@@ -625,6 +629,24 @@ class GDDriver extends Driver
         }
 
         return $this->writeGifData($path, $data);
+    }
+
+    /**
+     * A re-encoded untouched GIF must never be larger than its source
+     */
+    private function gifNeverLarger(string $data): string
+    {
+        $source = $this->gif['source'] ?? null;
+
+        if (
+            !$this->gifModified &&
+            is_string($source) &&
+            strlen($data) >= strlen($source)
+        ) {
+            return $source;
+        }
+
+        return $data;
     }
 
     /**
@@ -771,9 +793,13 @@ class GDDriver extends Driver
         GdImage $frame,
         ?int $quality
     ): GdImage {
-        $colorCount = $this->calculateRealColors($quality);
-
         $trueColor = AnimatedGif::toTrueColor($frame);
+        $sourceColors = self::countFrameColors($trueColor);
+        $colorCount = $this->calculateGifBudget(
+            $quality ?? 95,
+            $sourceColors
+        );
+
         $palette = AnimatedGif::frameToPalette($trueColor, $colorCount);
 
         if ($trueColor !== $frame) {
@@ -783,6 +809,28 @@ class GDDriver extends Driver
         }
 
         return $palette;
+    }
+
+    /**
+     * Count unique opaque colors in a truecolor frame
+     */
+    private static function countFrameColors(GdImage $frame): int
+    {
+        $colors = [];
+
+        for ($y = 0; $y < imagesy($frame); $y++) {
+            for ($x = 0; $x < imagesx($frame); $x++) {
+                $color = imagecolorat($frame, $x, $y);
+
+                if ((($color >> 24) & 0x7F) >= 120) {
+                    continue;
+                }
+
+                $colors[$color & 0xFFFFFF] = true;
+            }
+        }
+
+        return count($colors);
     }
 
     /**
@@ -800,17 +848,7 @@ class GDDriver extends Driver
             throw ImageException::invalidImage($this->getPath());
         }
 
-        $useGifsicle = $this->isEnabledGifsicle() &&
-            $this->getGifsicle() !== null;
-
-        if (
-            $quality === null &&
-            !$this->gifModified &&
-            !empty($this->gif['source']) &&
-            !$useGifsicle
-        ) {
-            return $this->writeGifData($path, $this->gif['source']);
-        }
+        $quality = $this->normalizeQuality($quality, 'gif');
 
         $optimized = $this->optimizeFrameWithQuality($this->image, $quality);
         $tempFile = $this->createTempFilePath();
@@ -825,42 +863,24 @@ class GDDriver extends Driver
             return false;
         }
 
+        $outputData = (string) file_get_contents($tempFile);
+
         if ($this->isEnabledGifsicle() && $this->getGifsicle()) {
-            $tempOptimized = $tempFile . '_opt.gif';
+            $optimized = $this->optimizeGifData($outputData, $quality);
 
-            $options = [
-                'optimizationLevel' => 3,
-                'colors' => $this->calculateRealColors($quality),
-                'no-comments' => true,
-                'no-extensions' => true,
-                'careful' => true,
-            ];
+            if ($optimized !== null) {
+                $outputData = $optimized;
+                @unlink($tempFile);
 
-            if (
-                $this->getGifsicle()->optimize(
-                    $tempFile,
-                    $tempOptimized,
-                    $options
-                )
-            ) {
-                if (!@copy($tempOptimized, $path)) {
-                    throw ImageException::directoryNotFound(dirname($path));
-                }
-            } else {
-                if (!@copy($tempFile, $path)) {
-                    throw ImageException::directoryNotFound(dirname($path));
-                }
-            }
-
-            @unlink($tempOptimized);
-        } else {
-            if (!@copy($tempFile, $path)) {
-                throw ImageException::directoryNotFound(dirname($path));
+                return $this->writeGifData($path, $outputData);
             }
         }
 
+        $outputData = $this->gifNeverLarger($outputData);
+
         @unlink($tempFile);
-        return true;
+
+        return $this->writeGifData($path, $outputData);
     }
 
     /**
@@ -961,12 +981,16 @@ class GDDriver extends Driver
             ) {
                 $data = $this->encodeAnimatedGif($quality);
 
-                if (
-                    $data !== '' &&
-                    $this->isEnabledGifsicle() &&
-                    $this->isAvailableGifsicle()
-                ) {
-                    $data = $this->optimizeGifData($data, $quality) ?? $data;
+                if ($data !== '') {
+                    $data = $this->gifNeverLarger($data);
+
+                    if (
+                        $data !== '' &&
+                        $this->isEnabledGifsicle() &&
+                        $this->isAvailableGifsicle()
+                    ) {
+                        $data = $this->optimizeGifData($data, $quality) ?? $data;
+                    }
                 }
 
                 if ($data !== '') {
@@ -977,7 +1001,7 @@ class GDDriver extends Driver
             $tempFile = $this->createTempFilePath();
 
             if ($this->saveOptimizedGifSingle($tempFile, $quality)) {
-                return $this->getTempFile($tempFile);
+                return $this->gifNeverLarger($this->getTempFile($tempFile));
             }
 
             $quality = $this->normalizeQuality($quality, $format);

@@ -202,23 +202,16 @@ class ImagickDriver extends Driver
             }
         }
 
+        if ($format === 'gif') {
+            $quality = $this->normalizeQuality($quality, 'gif');
+        }
+
         if (
             $format === 'gif' &&
             $this->isEnabledGifsicle() &&
             $this->getGifsicle() !== null
         ) {
             return $this->saveGifOptimally($path, $quality);
-        }
-
-        if (
-            $format === 'gif' &&
-            ($data = $this->getGifPassthroughData($quality)) !== null
-        ) {
-            if (file_put_contents($path, $data) === false) {
-                throw ImageException::directoryNotFound($dir);
-            }
-
-            return true;
         }
 
         $quality = $this->normalizeQuality($quality, $format);
@@ -285,10 +278,6 @@ class ImagickDriver extends Driver
         string $path,
         ?int $quality = null
     ): bool {
-        if (($data = $this->getGifPassthroughData($quality)) !== null) {
-            return file_put_contents($path, $data) !== false;
-        }
-
         return $this->saveGifWithColorReduction(
             $path,
             $this->normalizeQuality($quality, 'gif')
@@ -313,6 +302,8 @@ class ImagickDriver extends Driver
                 if ($data === '') {
                     return false;
                 }
+
+                $data = $this->gifNeverLarger($data);
 
                 $dir = dirname($path);
 
@@ -365,13 +356,19 @@ class ImagickDriver extends Driver
         $pageGeometry = $image->getImagePage();
         $image->destroy();
 
-        return (new NativeGifOptimizer())->encodeFrames(
+        $sourceSize = (!$this->gifModified && $this->gifSource !== null)
+            ? strlen($this->gifSource)
+            : null;
+
+        return (new NativeGifOptimizer())->encodeFramesAdaptive(
             $frames,
             $delays,
             $iterations === 1 ? null : $iterations,
             (int) $pageGeometry['width'],
             (int) $pageGeometry['height'],
-            $this->calculateRealColors($quality, 256)
+            $this->calculateRealColors($quality, 256),
+            $quality,
+            $sourceSize
         );
     }
 
@@ -386,7 +383,9 @@ class ImagickDriver extends Driver
         string $path,
         int $quality
     ): bool {
-        return $this->prepareStaticGif($quality)->writeImage($path);
+        $data = $this->prepareStaticGif($quality)->getImagesBlob();
+
+        return file_put_contents($path, $this->gifNeverLarger($data)) !== false;
     }
 
     /**
@@ -402,7 +401,7 @@ class ImagickDriver extends Driver
         $image->setImageFormat('GIF');
 
         $currentColors = $image->getImageColors();
-        $colors = $this->calculateRealColors($quality, 256);
+        $colors = $this->calculateGifBudget($quality, $currentColors);
 
         if ($currentColors < 1 || $colors < $currentColors) {
             $image->quantizeImage(
@@ -505,6 +504,10 @@ class ImagickDriver extends Driver
             }
         }
 
+        if ($format === 'gif') {
+            $quality = $this->normalizeQuality($quality, 'gif');
+        }
+
         if (
             $format === 'gif' &&
             $this->isEnabledGifsicle() &&
@@ -523,22 +526,19 @@ class ImagickDriver extends Driver
             }
         }
 
-        if (
-            $format === 'gif' &&
-            ($data = $this->getGifPassthroughData($quality)) !== null
-        ) {
-            return $data;
-        }
-
         $quality = $this->normalizeQuality($quality, $format);
 
         try {
             if ($format === 'gif') {
                 if ($this->isAnimated()) {
-                    return $this->encodeAnimatedGifNative($quality);
+                    return $this->gifNeverLarger(
+                        $this->encodeAnimatedGifNative($quality)
+                    );
                 }
 
-                return $this->prepareStaticGif($quality)->getImagesBlob();
+                return $this->gifNeverLarger(
+                    $this->prepareStaticGif($quality)->getImagesBlob()
+                );
             }
 
             $image = $this->prepareImageForSave($format, $quality);
@@ -609,19 +609,6 @@ class ImagickDriver extends Driver
      * @param int|null $quality Quality level
      * @return string|null
      */
-    private function getGifPassthroughData(?int $quality): ?string
-    {
-        if (
-            $quality === null &&
-            !$this->gifModified &&
-            $this->gifSource !== null
-        ) {
-            return $this->gifSource;
-        }
-
-        return null;
-    }
-
     /**
      * Ensure an image has been loaded
      *
@@ -664,6 +651,22 @@ class ImagickDriver extends Driver
         if ($wasCoalesced) {
             $this->image = $this->image->deconstructImages();
         }
+    }
+
+    /**
+     * A re-encoded untouched GIF must never be larger than its source
+     */
+    private function gifNeverLarger(string $data): string
+    {
+        if (
+            !$this->gifModified &&
+            $this->gifSource !== null &&
+            strlen($data) >= strlen($this->gifSource)
+        ) {
+            return $this->gifSource;
+        }
+
+        return $data;
     }
 
     /**

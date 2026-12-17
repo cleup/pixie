@@ -608,7 +608,7 @@ abstract class Driver implements DriverInterface
         if ($quality === null) {
             return match ($format) {
                 'png' => 85,
-                'gif' => 95,
+                'gif' => 80,
                 default => 85
             };
         }
@@ -655,6 +655,36 @@ abstract class Driver implements DriverInterface
         $colors = (int) round($max * ($quality / 100) ** 2);
 
         return max(2, min($max, $colors));
+    }
+
+    /**
+     * GIF palette budget: the absolute quadratic budget capped by a
+     * share of the actual source colors, but never below a palette
+     * size that keeps the frame rendering decent — the output size is
+     * controlled by the lossy frame tolerance instead
+     *
+     * @param int $quality Quality level
+     * @param int $sourceColors Colors actually present in the source
+     * @return int
+     */
+    protected function calculateGifBudget(int $quality, int $sourceColors): int
+    {
+        $absolute = $this->calculateRealColors($quality, 256);
+
+        if ($quality >= 95 || $sourceColors < 2) {
+            return $absolute;
+        }
+
+        $budget = max(
+            2,
+            min($absolute, (int) floor($sourceColors * $quality / 100))
+        );
+
+        $floor = $sourceColors >= 128
+            ? ($quality < 50 ? 64 : 128)
+            : min($sourceColors, 128);
+
+        return max(min($floor, 256), $budget);
     }
 
     /**
