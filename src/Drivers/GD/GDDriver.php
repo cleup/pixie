@@ -37,6 +37,11 @@ class GDDriver extends Driver
     private bool $gifComposited = false;
 
     /**
+     * @var bool Whether the loaded image actually contains transparency
+     */
+    private bool $hasAlphaPixels = true;
+
+    /**
      * @var array{source: string} Animated WEBP source metadata
      */
     private array $webp = [];
@@ -96,6 +101,7 @@ class GDDriver extends Driver
                 break;
             case 'png':
                 $imageResource = imagecreatefrompng($path);
+                $this->hasAlphaPixels = $this->detectPngAlphaFromPath($path);
                 break;
             case 'webp':
                 $imageResource = @imagecreatefromwebp($path);
@@ -145,6 +151,7 @@ class GDDriver extends Driver
         $this->webp = [];
         $this->gifModified = false;
         $this->gifComposited = false;
+        $this->hasAlphaPixels = true;
         $this->setIsAnimated(false);
         $this->setPath('');
         $this->setWidth(0);
@@ -881,13 +888,9 @@ class GDDriver extends Driver
                     $quality
                 );
             case 'png':
-                $compression = $this->getPngQuality($quality);
+                $this->applyPngQuality($quality);
 
-                return imagepng(
-                    $this->image,
-                    $path,
-                    $compression
-                );
+                return imagepng($this->image, $path, 9);
             case 'gif':
                 return $this->saveOptimizedGifSingle($path, $quality);
             case 'webp':
@@ -1002,11 +1005,9 @@ class GDDriver extends Driver
                 imagejpeg($this->image, null, $quality);
                 break;
             case 'png':
-                imagepng(
-                    $this->image,
-                    null,
-                    $this->getPngQuality($quality)
-                );
+                $this->applyPngQuality($quality);
+
+                imagepng($this->image, null, 9);
                 break;
             case 'webp':
                 imagewebp($this->image, null, $quality);
@@ -1388,6 +1389,7 @@ class GDDriver extends Driver
 
             imagefill($newImage, 0, 0, $transparent);
             imagesavealpha($newImage, true);
+            $this->hasAlphaPixels = true;
 
             if ($this->getExtension() === 'gif') {
                 imagetruecolortopalette($newImage, true, 256);
@@ -1430,6 +1432,7 @@ class GDDriver extends Driver
             $transparent = imagecolorallocatealpha($newImage, 0, 0, 0, 127);
             imagefill($newImage, 0, 0, $transparent);
             imagesavealpha($newImage, true);
+            $this->hasAlphaPixels = true;
         }
 
         imagecopy(
@@ -1477,6 +1480,7 @@ class GDDriver extends Driver
             $rotated = imagecreatetruecolor((int)round($newWidth), (int)round($newHeight));
 
             if (strtolower($backgroundColor) === 'transparent') {
+                $this->hasAlphaPixels = true;
                 imagesavealpha($rotated, true);
                 $background = imagecolorallocatealpha($rotated, 0, 0, 0, 127);
                 imagefill($rotated, 0, 0, $background);
@@ -1509,6 +1513,7 @@ class GDDriver extends Driver
             );
 
             if (strtolower($backgroundColor) === 'transparent') {
+                $this->hasAlphaPixels = true;
                 imagesavealpha($rotated, true);
             }
 
@@ -1868,7 +1873,7 @@ class GDDriver extends Driver
 
     /**
      * Preserve transparency for PNG and GIF
-     * 
+     *
      * @param GdImage|null $image GD image resource
      * @param bool $fillTransparent Whether to fill with transparent color
      */
@@ -1884,8 +1889,15 @@ class GDDriver extends Driver
                 ['png', 'gif', 'webp']
             )
         ) {
+            if ($fillTransparent && $image !== null) {
+                $this->hasAlphaPixels = true;
+            }
+
             imagealphablending($target, false);
-            imagesavealpha($target, true);
+
+            if ($this->hasAlphaPixels) {
+                imagesavealpha($target, true);
+            }
 
             if ($fillTransparent && $image !== null) {
                 $transparent = imagecolorallocatealpha(
@@ -1900,5 +1912,78 @@ class GDDriver extends Driver
         } else {
             imagealphablending($target, true);
         }
+    }
+
+    /**
+     * Detect whether a PNG source actually contains transparency
+     */
+    private function detectPngAlphaFromPath(string $path): bool
+    {
+        $handle = @fopen($path, 'rb');
+
+        if ($handle === false) {
+            return true;
+        }
+
+        $bytes = (string) fread($handle, 65536);
+        fclose($handle);
+
+        return $this->detectPngAlpha($bytes);
+    }
+
+    /**
+     * Detect transparency from PNG header bytes (IHDR color type + tRNS chunk)
+     */
+    private function detectPngAlpha(string $bytes): bool
+    {
+        if (strlen($bytes) < 33 || substr($bytes, 0, 8) !== "\x89PNG\r\n\x1a\n") {
+            return true;
+        }
+
+        if (in_array(ord($bytes[25]), [4, 6], true)) {
+            return true;
+        }
+
+        $offset = 33;
+        $length = strlen($bytes);
+
+        while ($offset + 8 <= $length) {
+            $chunkLength = (int) unpack('N', substr($bytes, $offset, 4))[1];
+            $chunkType = substr($bytes, $offset + 4, 4);
+
+            if ($chunkType === 'tRNS') {
+                return true;
+            }
+
+            if ($chunkType === 'IDAT') {
+                return false;
+            }
+
+            $offset += 12 + $chunkLength;
+        }
+
+        return true;
+    }
+
+    /**
+     * Reduce an opaque truecolor image to a palette for an explicit
+     * quality below 95 (PNG pixels stay untouched at 95+)
+     */
+    private function applyPngQuality(int $quality): void
+    {
+        if (
+            $quality >= 95 ||
+            !$this->image instanceof \GdImage ||
+            $this->hasAlphaPixels ||
+            !imageistruecolor($this->image)
+        ) {
+            return;
+        }
+
+        imagetruecolortopalette(
+            $this->image,
+            true,
+            $this->calculateRealColors($quality, 256)
+        );
     }
 }

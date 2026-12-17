@@ -658,17 +658,6 @@ abstract class Driver implements DriverInterface
     }
 
     /**
-     * Convert quality to PNG compression level
-     *
-     * @param int $quality Quality level
-     * @return int
-     */
-    protected function getPngQuality(int $quality): int
-    {
-        return (int) round(9 - ($quality * 9 / 100));
-    }
-
-    /**
      * Create temporary file path
      *
      * @return string
