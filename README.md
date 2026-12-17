@@ -172,7 +172,7 @@ The `quality` value (0-100) means the same thing for every format:
 | Format | Meaning |
 | --- | --- |
 | JPEG / WEBP | Encoder quality, passed directly (80 ≈ visually good) |
-| PNG | Lossless — quality only changes compression effort, pixels are never altered |
+| PNG | Lossless at 95+ — pixels are never altered. Quality below 95 enables palette optimization |
 | GIF | Palette budget on a quadratic scale: 100 → 256 colors, 80 → ~164, 50 → ~64, 25 → ~16 |
 | BMP | Lossless — quality is ignored, pixels are never altered |
 

@@ -1533,8 +1533,12 @@ class ImagickDriver extends Driver
     }
 
     /**
-     * Process PNG. PNG is lossless, so quality only controls the
-     * compression effort and never alters pixels
+     * Process PNG
+     *
+     * Lossless at quality >= 95. An explicit quality below 95 reduces
+     * the palette of opaque images (PNG8). Compression always uses
+     * maximum zlib effort with adaptive filtering: weaker levels or a
+     * fixed strategy made re-saved PNGs larger than the source.
      *
      * @param Imagick $image Image object
      * @param int $quality Quality level
@@ -1545,15 +1549,33 @@ class ImagickDriver extends Driver
         $pngImage = clone $image;
         $pngImage->setImageFormat('PNG');
         $pngImage->stripImage();
-
-        $compression = (int) round(9 - ($quality * 9 / 100));
-        $pngImage->setImageCompression(Imagick::COMPRESSION_ZIP);
-        $pngImage->setImageCompressionQuality(max(1, min(9, $compression)));
-
         $pngImage->setImageDepth(8);
+
         $pngImage->setOption('png:include-chunk', 'none');
+        $pngImage->setOption('png:compression-level', '9');
         $pngImage->setOption('png:compression-filter', '5');
-        $pngImage->setOption('png:compression-strategy', '1');
+
+        if (
+            $quality < 95 &&
+            !$pngImage->getImageAlphaChannel()
+        ) {
+            $colors = $this->calculateRealColors($quality, 256);
+
+            if (
+                $pngImage->getImageColors() < 1 ||
+                $colors < $pngImage->getImageColors()
+            ) {
+                $pngImage->quantizeImage(
+                    $colors,
+                    Imagick::COLORSPACE_SRGB,
+                    0,
+                    true,
+                    false
+                );
+            }
+
+            $pngImage->setImageFormat('PNG8');
+        }
 
         return $pngImage;
     }
