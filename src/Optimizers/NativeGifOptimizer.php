@@ -160,14 +160,6 @@ class NativeGifOptimizer
     /**
      * Encode with adaptive lossy escalation.
      *
-     * Pure PHP cannot out-compress an already well-optimized GIF at
-     * high quality, so a single fixed-tolerance pass may end up larger
-     * than the source. When the first pass does not reduce the file,
-     * the tolerance is escalated step by step (up to 100 - quality,
-     * the range gifsicle's --lossy typically uses) until the result is
-     * smaller than the source; the first winning tolerance keeps the
-     * quality as close as possible to the requested level.
-     *
      * @param GdImage[] $frames Display snapshots, one per frame
      * @param int[] $delays Frame delays
      * @param int|null $loop Loop count (0 = infinite, null = play once)
