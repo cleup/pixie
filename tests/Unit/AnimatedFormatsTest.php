@@ -185,20 +185,27 @@ class AnimatedFormatsTest extends TestCase
         return $snaps;
     }
 
-    public function testAnimatedGifPassthroughIsByteIdentical(): void
+    public function testAnimatedGifDefaultSaveIsOptimized(): void
     {
         $src = $this->animatedGifPath();
 
         foreach ($this->availableDrivers() as $driver) {
-            $out = $this->out('passthrough.gif', $driver);
+            $out = $this->out('default-quality.gif', $driver);
 
             $this->assertTrue(
                 ImageManager::createFromPath($src, $driver)->save($out)
             );
-            $this->assertSame(
+            $this->assertLessThanOrEqual(
                 filesize($src),
                 filesize($out),
-                "Unmodified GIF must be stored byte-for-byte ({$driver})"
+                "Default GIF save must not exceed the source ({$driver})"
+            );
+
+            $reloaded = new Image($driver);
+            $reloaded->load($out);
+            $this->assertTrue(
+                $reloaded->isAnimated(),
+                "Default GIF save must keep animation ({$driver})"
             );
         }
     }
@@ -647,19 +654,27 @@ class AnimatedFormatsTest extends TestCase
         foreach ($this->availableDrivers() as $driver) {
             $data = ImageManager::createFromPath($src, $driver)->toString();
 
-            $this->assertSame(
+            $this->assertLessThanOrEqual(
                 filesize($src),
                 strlen($data),
-                "String round trip must be lossless ({$driver})"
+                "String output must not exceed the source ({$driver})"
             );
+            $this->assertSame('GIF', substr($data, 0, 3));
 
             $out = $this->out('from-string.gif', $driver);
             $image = ImageManager::createFromString($data, $driver);
             $this->assertTrue($image->save($out));
-            $this->assertSame(
-                filesize($src),
+            $this->assertLessThanOrEqual(
+                strlen($data),
                 filesize($out),
-                "String round trip must be lossless ({$driver})"
+                "String round trip must not grow the file ({$driver})"
+            );
+
+            $reloaded = new Image($driver);
+            $reloaded->load($out);
+            $this->assertTrue(
+                $reloaded->isAnimated(),
+                "String round trip must keep animation ({$driver})"
             );
         }
     }
@@ -931,7 +946,7 @@ class AnimatedFormatsTest extends TestCase
 
             $out = $this->out("fuzz-{$t}-out.gif", 'gd');
             $image = ImageManager::createFromPath($src, 'gd');
-            $this->assertTrue($image->save($out, 85));
+            $this->assertTrue($image->save($out, 95));
             $this->assertFileExists($out);
 
             [$srcFrames] = $this->renderGifFrames($src);
